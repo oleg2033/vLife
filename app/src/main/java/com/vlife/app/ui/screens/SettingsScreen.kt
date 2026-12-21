@@ -31,12 +31,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,7 +53,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.vlife.app.data.TokenUsage
 import com.vlife.app.ui.components.ModelPickerDialog
+import kotlin.math.roundToInt
 
 private const val GIGACHAT_CABINET_URL = "https://developers.sber.ru/docs/ru/gigachat/quickstart/ind-create-project"
 
@@ -61,10 +66,13 @@ fun SettingsScreen(
     availableModels: List<String>,
     modelsLoading: Boolean,
     modelsError: String?,
+    maxTokens: Int,
+    lastUsage: TokenUsage?,
     onBack: () -> Unit,
     onSaveKey: (String, (Boolean) -> Unit) -> Unit,
     onSelectModel: (String?) -> Unit,
     onRefreshModels: () -> Unit,
+    onMaxTokensChange: (Int) -> Unit,
 ) {
     var key by rememberSaveable { mutableStateOf("") }
     var visible by rememberSaveable { mutableStateOf(false) }
@@ -72,6 +80,7 @@ fun SettingsScreen(
     var saved by rememberSaveable { mutableStateOf(false) }
     var saving by rememberSaveable { mutableStateOf(false) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
+    var maxTokensDraft by remember(maxTokens) { mutableFloatStateOf(maxTokens.toFloat()) }
 
     val uriHandler = LocalUriHandler.current
     val focusManager = LocalFocusManager.current
@@ -315,7 +324,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            text = selectedModel ?: "Авто — первая доступная модель",
+                            text = selectedModel ?: "Авто — GigaChat-2-Lite, если доступна",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -326,6 +335,89 @@ fun SettingsScreen(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Длина ответа",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Максимум токенов в ответе",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${maxTokensDraft.roundToInt()}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = maxTokensDraft,
+                        onValueChange = { value ->
+                            maxTokensDraft = ((value / 100f).roundToInt() * 100).toFloat()
+                                .coerceIn(200f, 1500f)
+                        },
+                        onValueChangeFinished = { onMaxTokensChange(maxTokensDraft.roundToInt()) },
+                        valueRange = 200f..1500f,
+                        steps = 12,
+                    )
+                    Text(
+                        text = "Меньше — короче ответы и меньше расход токенов. Обычно хватает 500–800.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Расход токенов",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Последний ответ",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (lastUsage == null) {
+                            "Данных пока нет. Расход появится после первого ответа персонажа."
+                        } else {
+                            "Вход: ${lastUsage.promptTokens} · Ответ: ${lastUsage.completionTokens} \u00b7 Всего: ${lastUsage.totalTokens} токенов"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Гигачат возвращает число токенов вместе с каждым ответом. Оно также пишется в лог приложения.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

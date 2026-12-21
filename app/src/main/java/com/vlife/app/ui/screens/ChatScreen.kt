@@ -113,6 +113,7 @@ fun ChatScreen(
     onSelectModel: (String?) -> Unit,
     onRefreshModels: () -> Unit,
     onOpenLorebook: () -> Unit,
+    onOpenMemory: () -> Unit,
     onEdit: () -> Unit,
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
@@ -310,6 +311,10 @@ fun ChatScreen(
                     onLorebook = {
                         panelOpen = false
                         onOpenLorebook()
+                    },
+                    onMemory = {
+                        panelOpen = false
+                        onOpenMemory()
                     },
                     onCustomize = {
                         panelOpen = false
@@ -789,6 +794,7 @@ private fun CharacterPanel(
     onNewChat: () -> Unit,
     onHistory: () -> Unit,
     onLorebook: () -> Unit,
+    onMemory: () -> Unit,
     onCustomize: () -> Unit,
     onOpenModel: () -> Unit,
     onClose: () -> Unit,
@@ -885,6 +891,12 @@ private fun CharacterPanel(
 
             PanelRow(icon = R.drawable.ic_chat, title = "История", value = null, onClick = onHistory)
             PanelRow(icon = R.drawable.ic_notebook, title = "Lorebook", value = null, onClick = onLorebook)
+            PanelRow(
+                icon = R.drawable.ic_memory,
+                title = "Память",
+                value = if (character.memory.isNotBlank()) "заполнена" else null,
+                onClick = onMemory,
+            )
             PanelRow(icon = R.drawable.ic_tune, title = "Модель", value = modelLabel(selectedModel), onClick = onOpenModel)
             if (!character.isBuiltin) {
                 PanelRow(icon = R.drawable.ic_edit, title = "Настроить", value = null, onClick = onCustomize)

@@ -1,8 +1,13 @@
 package com.vlife.app.network
 
 import android.content.Context
+import android.util.Log
 import com.vlife.app.R
 import com.vlife.app.data.ChatMessage
+import com.vlife.app.data.ChatResult
+import com.vlife.app.data.TokenUsage
+import com.vlife.app.data.memorySummarySystemPrompt
+import com.vlife.app.data.memorySummaryUserPrompt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -64,15 +69,48 @@ class GigaChatClient(context: Context) {
     }
 
     /**
-     * Отправляет персонажу системную инструкцию и историю диалога.
-     * Возвращает текст ответа модели. Ошибки приходят с понятным русским текстом.
+     * Отправляет персонажу системную инструкцию и последние сообщения диалога.
+     * Возвращает текст ответа и расход токенов. Ошибки приходят с понятным русским текстом.
      */
     suspend fun sendMessage(
         apiKey: String,
         systemPrompt: String,
         history: List<ChatMessage>,
         model: String? = null,
+        maxTokens: Int = DEFAULT_MAX_TOKENS,
+    ): ChatResult = withContext(Dispatchers.IO) {
+        val key = requireKey(apiKey)
+        val requestMessages = buildRequestMessages(systemPrompt, history)
+        complete(key, requestMessages, model, maxTokens)
+    }
+
+    /**
+     * Просит модель обновить краткую сводку (память) диалога.
+     * В запрос идут только старые сообщения, которые уже не помещаются в активное окно.
+     */
+    suspend fun summarizeMemory(
+        apiKey: String,
+        existingMemory: String,
+        messages: List<ChatMessage>,
+        model: String? = null,
+        maxTokens: Int = SUMMARY_MAX_TOKENS,
     ): String = withContext(Dispatchers.IO) {
+        val key = requireKey(apiKey)
+        val requestMessages = JSONArray()
+        requestMessages.put(
+            JSONObject()
+                .put("role", "system")
+                .put("content", memorySummarySystemPrompt()),
+        )
+        requestMessages.put(
+            JSONObject()
+                .put("role", "user")
+                .put("content", memorySummaryUserPrompt(existingMemory, messages)),
+        )
+        complete(key, requestMessages, model, maxTokens, logLabel = "memory").content
+    }
+
+    private fun requireKey(apiKey: String): String {
         val key = apiKey.trim()
         if (key.isEmpty()) {
             throw GigaChatException(
@@ -80,14 +118,22 @@ class GigaChatClient(context: Context) {
                 needsApiKey = true,
             )
         }
+        return key
+    }
 
-        val requestMessages = buildRequestMessages(systemPrompt, history)
+    private fun complete(
+        key: String,
+        requestMessages: JSONArray,
+        model: String?,
+        maxTokens: Int,
+        logLabel: String = "chat",
+    ): ChatResult {
         val requestedModel = model?.trim()?.takeIf { it.isNotEmpty() }
         var token = getAccessToken(key, forceRefresh = false)
         var chosenModel = requestedModel ?: resolveModel(token)
 
         var response = try {
-            executeChat(token, chosenModel, requestMessages)
+            executeChat(token, chosenModel, requestMessages, maxTokens)
         } catch (e: IOException) {
             throw mapNetworkError(e)
         }
@@ -99,7 +145,7 @@ class GigaChatClient(context: Context) {
             token = getAccessToken(key, forceRefresh = true)
             chosenModel = requestedModel ?: resolveModel(token)
             response = try {
-                executeChat(token, chosenModel, requestMessages)
+                executeChat(token, chosenModel, requestMessages, maxTokens)
             } catch (e: IOException) {
                 throw mapNetworkError(e)
             }
@@ -110,7 +156,15 @@ class GigaChatClient(context: Context) {
                 throw GigaChatException(mapChatHttpError(result.code), needsApiKey = result.code == 401)
             }
             val body = result.body?.string().orEmpty()
-            return@withContext parseChatResponse(body)
+            val parsed = parseChatResponse(body)
+            parsed.usage?.let { usage ->
+                Log.i(
+                    LOG_TAG,
+                    "GigaChat tokens ($logLabel, model=$chosenModel): " +
+                        "prompt=${usage.promptTokens}, completion=${usage.completionTokens}, total=${usage.totalTokens}",
+                )
+            }
+            return parsed
         }
     }
 
@@ -269,10 +323,13 @@ class GigaChatClient(context: Context) {
         return ids.firstOrNull()
     }
 
-    private fun executeChat(token: String, model: String, messages: JSONArray): Response {
+    private fun executeChat(token: String, model: String, messages: JSONArray, maxTokens: Int): Response {
         val payload = JSONObject()
             .put("model", model)
             .put("messages", messages)
+        if (maxTokens > 0) {
+            payload.put("max_tokens", maxTokens)
+        }
 
         val request = Request.Builder()
             .url(CHAT_URL)
@@ -301,7 +358,7 @@ class GigaChatClient(context: Context) {
         return messages
     }
 
-    private fun parseChatResponse(rawBody: String): String {
+    private fun parseChatResponse(rawBody: String): ChatResult {
         val root = try {
             JSONObject(rawBody)
         } catch (_: JSONException) {
@@ -314,7 +371,14 @@ class GigaChatClient(context: Context) {
         if (content.isNullOrBlank()) {
             throw GigaChatException("Гигачат вернул пустой ответ. Повторите попытку.")
         }
-        return content.trim()
+        val usage = root.optJSONObject("usage")?.let { json ->
+            TokenUsage(
+                promptTokens = json.optInt("prompt_tokens"),
+                completionTokens = json.optInt("completion_tokens"),
+                totalTokens = json.optInt("total_tokens"),
+            )
+        }
+        return ChatResult(content.trim(), usage)
     }
 
     private fun parseOAuthError(rawBody: String): String? {
@@ -445,16 +509,23 @@ class GigaChatClient(context: Context) {
         const val MODELS_URL = "https://api.giga.chat/v1/models"
         const val SCOPE = "GIGACHAT_API_PERS"
         const val DEFAULT_MODEL = "GigaChat-2-Lite"
+        const val DEFAULT_MAX_TOKENS = 700
+        const val MIN_MAX_TOKENS = 200
+        const val MAX_MAX_TOKENS = 1500
+        private const val SUMMARY_MAX_TOKENS = 600
+        private const val LOG_TAG = "vLife"
 
+        // «Авто» сначала берёт GigaChat-2-Lite: она быстрее и дешевле.
+        // Более мощные модели — только по явному выбору пользователя.
         private val PREFERRED_MODELS = listOf(
-            "GigaChat-3-Ultra",
-            "GigaChat-2-Max",
-            "GigaChat-2-Pro",
             "GigaChat-2-Lite",
             "GigaChat",
+            "GigaChat-2-Pro",
+            "GigaChat-2-Max",
+            "GigaChat-3-Ultra",
         )
 
-        private const val MAX_HISTORY_MESSAGES = 40
+        private const val MAX_HISTORY_MESSAGES = 20
         private const val TOKEN_REFRESH_MARGIN_MS = 60_000L
         private const val FALLBACK_TOKEN_LIFETIME_MS = 25 * 60_000L
 

@@ -55,7 +55,7 @@ fun ModelPickerDialog(
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
-                    text = "Модель, которой отвечает персонаж. «Авто» выбирает доступную автоматически.",
+                    text = "Модель, которой отвечает персонаж. «Авто» берёт GigaChat-2-Lite, если она доступна: она быстрее и дешевле. Другие модели включайте только при необходимости.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -63,7 +63,7 @@ fun ModelPickerDialog(
 
                 ModelRow(
                     title = "Авто",
-                    subtitle = "Первая доступная модель",
+                    subtitle = "GigaChat-2-Lite, если доступна",
                     selected = selectedModel == null,
                     onClick = { onSelect(null) },
                 )

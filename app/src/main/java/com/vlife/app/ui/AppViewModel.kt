@@ -3,6 +3,7 @@ package com.vlife.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.vlife.app.data.ACTIVE_HISTORY_MESSAGES
 import com.vlife.app.data.AppDatabase
 import com.vlife.app.data.BUILT_IN_AUTHOR
 import com.vlife.app.data.Character
@@ -10,9 +11,11 @@ import com.vlife.app.data.ChatError
 import com.vlife.app.data.ChatMessage
 import com.vlife.app.data.LorebookEntry
 import com.vlife.app.data.LorebookEntryDraft
+import com.vlife.app.data.MEMORY_SUMMARY_STEP
 import com.vlife.app.data.ROLE_ASSISTANT
 import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.SecureKeyStore
+import com.vlife.app.data.TokenUsage
 import com.vlife.app.data.systemInstruction
 import com.vlife.app.network.GigaChatClient
 import com.vlife.app.network.GigaChatException
@@ -40,6 +43,8 @@ data class AppUiState(
     val modelsError: String? = null,
     val lorebook: List<LorebookEntry> = emptyList(),
     val lorebookCharacterId: Long? = null,
+    val maxTokens: Int = GigaChatClient.DEFAULT_MAX_TOKENS,
+    val lastUsage: TokenUsage? = null,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -58,11 +63,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 db.getCharacters() to keyStore.hasApiKey()
             }
             val savedModel = prefs.getString(KEY_SELECTED_MODEL, null)
+            val savedMaxTokens = prefs.getInt(KEY_MAX_TOKENS, GigaChatClient.DEFAULT_MAX_TOKENS)
+                .coerceIn(GigaChatClient.MIN_MAX_TOKENS, GigaChatClient.MAX_MAX_TOKENS)
             _uiState.update {
                 it.copy(
                     characters = characters,
                     hasApiKey = hasKey,
                     selectedModel = savedModel,
+                    maxTokens = savedMaxTokens,
+                    lastUsage = readLastUsage(),
                     loaded = true,
                 )
             }
@@ -316,6 +325,83 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Меняет ограничение длины ответа (max_tokens) и сохраняет его в настройках.
+     */
+    fun selectMaxTokens(tokens: Int) {
+        val clamped = tokens.coerceIn(GigaChatClient.MIN_MAX_TOKENS, GigaChatClient.MAX_MAX_TOKENS)
+        prefs.edit().putInt(KEY_MAX_TOKENS, clamped).apply()
+        _uiState.update { it.copy(maxTokens = clamped) }
+    }
+
+    /**
+     * Сохраняет вручную отредактированную память (сводку) диалога.
+     */
+    fun saveMemory(characterId: Long, summary: String, onFinished: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val success = try {
+                withContext(Dispatchers.IO) { db.updateMemory(characterId, summary.trim()) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (success) reloadCharacters()
+            onFinished(success)
+        }
+    }
+
+    /**
+     * Просит модель обновить сводку по старым сообщениям. onFinished получает
+     * успех и текст ошибки (или null).
+     */
+    fun summarizeMemoryNow(characterId: Long, onFinished: (Boolean, String?) -> Unit) {
+        viewModelScope.launch {
+            var error: String? = null
+            val success = try {
+                withContext(Dispatchers.IO) {
+                    val apiKey = keyStore.getApiKey()
+                    if (apiKey.isBlank()) {
+                        error = "Ключ API не указан. Откройте настройки и сохраните ключ."
+                        return@withContext false
+                    }
+                    val character = db.getCharacter(characterId)
+                    if (character == null) {
+                        error = "Персонаж не найден."
+                        return@withContext false
+                    }
+                    val messages = db.getMessages(characterId)
+                    val oldCount = messages.size - ACTIVE_HISTORY_MESSAGES
+                    if (oldCount <= 0) {
+                        error = "В чате пока мало сообщений: в каждый запрос уходят последние " +
+                            "$ACTIVE_HISTORY_MESSAGES, а суммировать ещё нечего."
+                        return@withContext false
+                    }
+                    val from = if (oldCount > character.memoryCovered) character.memoryCovered else 0
+                    val chunk = messages.subList(from, oldCount)
+                    val summary = client.summarizeMemory(
+                        apiKey = apiKey,
+                        existingMemory = character.memory,
+                        messages = chunk,
+                        model = _uiState.value.selectedModel,
+                    )
+                    db.updateMemory(characterId, summary.trim(), covered = oldCount)
+                    true
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GigaChatException) {
+                error = e.message ?: "Не удалось обновить сводку. Повторите попытку."
+                false
+            } catch (_: Exception) {
+                error = "Не удалось обновить сводку. Повторите попытку."
+                false
+            }
+            if (success) reloadCharacters()
+            onFinished(success, error)
+        }
+    }
+
+    /**
      * Загружает список доступных моделей Гигачат для меню выбора модели.
      */
     fun refreshModels() {
@@ -479,12 +565,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            val reply = client.sendMessage(
+            val result = client.sendMessage(
                 apiKey = apiKey,
                 systemPrompt = character.systemInstruction(lorebook, history),
                 history = history,
                 model = _uiState.value.selectedModel,
+                maxTokens = _uiState.value.maxTokens,
             )
+            recordUsage(result.usage)
+            val reply = result.content
 
             val updatedMessages = withContext(Dispatchers.IO) {
                 db.insertMessage(characterId, ROLE_ASSISTANT, reply)
@@ -503,6 +592,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             reloadCharacters()
+            // Если старых сообщений накопилось много, обновляем память в фоне.
+            maybeAutoSummarize(characterId, apiKey)
         } catch (e: CancellationException) {
             throw e
         } catch (e: GigaChatException) {
@@ -523,6 +614,56 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     state
                 }
             }
+        }
+    }
+
+    private fun recordUsage(usage: TokenUsage?) {
+        if (usage == null) return
+        prefs.edit()
+            .putInt(KEY_LAST_PROMPT_TOKENS, usage.promptTokens)
+            .putInt(KEY_LAST_COMPLETION_TOKENS, usage.completionTokens)
+            .putInt(KEY_LAST_TOTAL_TOKENS, usage.totalTokens)
+            .apply()
+        _uiState.update { it.copy(lastUsage = usage) }
+    }
+
+    private fun readLastUsage(): TokenUsage? {
+        val total = prefs.getInt(KEY_LAST_TOTAL_TOKENS, -1)
+        if (total < 0) return null
+        return TokenUsage(
+            promptTokens = prefs.getInt(KEY_LAST_PROMPT_TOKENS, 0),
+            completionTokens = prefs.getInt(KEY_LAST_COMPLETION_TOKENS, 0),
+            totalTokens = total,
+        )
+    }
+
+    /**
+     * Обновляет сводку, когда за пределами активного окна накопилось
+     * MEMORY_SUMMARY_STEP новых сообщений. Ошибки здесь не показываются:
+     * сводка попробует обновиться при следующем ответе или вручную.
+     */
+    private suspend fun maybeAutoSummarize(characterId: Long, apiKey: String) {
+        try {
+            val updated = withContext(Dispatchers.IO) {
+                val current = db.getCharacter(characterId) ?: return@withContext false
+                val messages = db.getMessages(characterId)
+                val oldCount = messages.size - ACTIVE_HISTORY_MESSAGES
+                if (oldCount - current.memoryCovered < MEMORY_SUMMARY_STEP) return@withContext false
+                val chunk = messages.subList(current.memoryCovered, oldCount)
+                val summary = client.summarizeMemory(
+                    apiKey = apiKey,
+                    existingMemory = current.memory,
+                    messages = chunk,
+                    model = _uiState.value.selectedModel,
+                )
+                db.updateMemory(characterId, summary.trim(), covered = oldCount)
+                true
+            }
+            if (updated) reloadCharacters()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Тихая ошибка: повторим позже.
         }
     }
 
@@ -568,6 +709,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private const val PREFS_NAME = "vlife_prefs"
         private const val KEY_SELECTED_MODEL = "selected_model"
+        private const val KEY_MAX_TOKENS = "max_tokens"
+        private const val KEY_LAST_PROMPT_TOKENS = "last_prompt_tokens"
+        private const val KEY_LAST_COMPLETION_TOKENS = "last_completion_tokens"
+        private const val KEY_LAST_TOTAL_TOKENS = "last_total_tokens"
         private const val GENERIC_ERROR = "Не удалось получить ответ. Повторите попытку."
     }
 }

@@ -21,6 +21,7 @@ import com.vlife.app.ui.screens.CharacterListScreen
 import com.vlife.app.ui.screens.ChatScreen
 import com.vlife.app.ui.screens.ChatsScreen
 import com.vlife.app.ui.screens.LorebookScreen
+import com.vlife.app.ui.screens.MemoryScreen
 import com.vlife.app.ui.screens.SettingsScreen
 
 private const val ROUTE_HOME = "home"
@@ -28,6 +29,7 @@ private const val ROUTE_CHATS = "chats"
 private const val ROUTE_CHAT = "chat"
 private const val ROUTE_EDIT = "edit"
 private const val ROUTE_LOREBOOK = "lorebook"
+private const val ROUTE_MEMORY = "memory"
 private const val ROUTE_SETTINGS = "settings"
 
 @Composable
@@ -154,6 +156,7 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                         viewModel.loadLorebook(character.id)
                         navigate(ROUTE_LOREBOOK)
                     },
+                    onOpenMemory = { navigate(ROUTE_MEMORY) },
                     onEdit = {
                         selectedId = character.id
                         navigate(ROUTE_EDIT)
@@ -267,18 +270,46 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             }
         }
 
+        ROUTE_MEMORY -> {
+            val character = state.characters.firstOrNull { it.id == selectedId }
+            if (character == null) {
+                LaunchedEffect(state.loaded) {
+                    if (state.loaded) resetToHome()
+                }
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                MemoryScreen(
+                    character = character,
+                    onBack = { goBack() },
+                    onSaveMemory = { text, onResult ->
+                        viewModel.saveMemory(character.id, text) { ok -> onResult(ok) }
+                    },
+                    onRefreshSummary = { onResult ->
+                        viewModel.summarizeMemoryNow(character.id) { ok, error ->
+                            onResult(ok, error)
+                        }
+                    },
+                )
+            }
+        }
+
         ROUTE_SETTINGS -> SettingsScreen(
             hasApiKey = state.hasApiKey,
             selectedModel = state.selectedModel,
             availableModels = state.availableModels,
             modelsLoading = state.modelsLoading,
             modelsError = state.modelsError,
+            maxTokens = state.maxTokens,
+            lastUsage = state.lastUsage,
             onBack = { goBack() },
             onSaveKey = { key, onResult ->
                 viewModel.saveApiKey(key) { success -> onResult(success) }
             },
             onSelectModel = { model -> viewModel.selectModel(model) },
             onRefreshModels = { viewModel.refreshModels() },
+            onMaxTokensChange = { tokens -> viewModel.selectMaxTokens(tokens) },
         )
     }
 }
