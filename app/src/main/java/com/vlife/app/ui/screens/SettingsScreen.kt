@@ -62,6 +62,9 @@ private const val GIGACHAT_CABINET_URL = "https://developers.sber.ru/docs/ru/gig
 @Composable
 fun SettingsScreen(
     hasApiKey: Boolean,
+    hasAltApiKey: Boolean,
+    altBaseUrl: String,
+    altModel: String,
     selectedModel: String?,
     availableModels: List<String>,
     modelsLoading: Boolean,
@@ -70,6 +73,9 @@ fun SettingsScreen(
     lastUsage: TokenUsage?,
     onBack: () -> Unit,
     onSaveKey: (String, (Boolean) -> Unit) -> Unit,
+    onSaveAltKey: (String, (Boolean) -> Unit) -> Unit,
+    onSaveAltBaseUrl: (String) -> Unit,
+    onSaveAltModel: (String) -> Unit,
     onSelectModel: (String?) -> Unit,
     onRefreshModels: () -> Unit,
     onMaxTokensChange: (Int) -> Unit,
@@ -79,6 +85,13 @@ fun SettingsScreen(
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var saved by rememberSaveable { mutableStateOf(false) }
     var saving by rememberSaveable { mutableStateOf(false) }
+    var altKey by rememberSaveable { mutableStateOf("") }
+    var altVisible by rememberSaveable { mutableStateOf(false) }
+    var altError by rememberSaveable { mutableStateOf<String?>(null) }
+    var altSaved by rememberSaveable { mutableStateOf(false) }
+    var altSaving by rememberSaveable { mutableStateOf(false) }
+    var altBaseUrlDraft by rememberSaveable { mutableStateOf(altBaseUrl) }
+    var altModelDraft by rememberSaveable { mutableStateOf(altModel) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
     var maxTokensDraft by remember(maxTokens) { mutableFloatStateOf(maxTokens.toFloat()) }
 
@@ -109,6 +122,36 @@ fun SettingsScreen(
                         saved = true
                     } else {
                         error = "Не удалось сохранить ключ. Повторите попытку."
+                    }
+                }
+            }
+        }
+    }
+
+    val submitAltKey: () -> Unit = {
+        when {
+            altSaving -> Unit
+            altKey.isBlank() -> {
+                altError = if (hasAltApiKey) {
+                    "Введите новый ключ, чтобы заменить сохранённый."
+                } else {
+                    "Введите ключ API. Для локального сервера без ключа оставьте поле пустым."
+                }
+                altSaved = false
+            }
+            else -> {
+                focusManager.clearFocus()
+                altError = null
+                altSaved = false
+                altSaving = true
+                onSaveAltKey(altKey) { ok ->
+                    altSaving = false
+                    if (ok) {
+                        altKey = ""
+                        altVisible = false
+                        altSaved = true
+                    } else {
+                        altError = "Не удалось сохранить ключ. Повторите попытку."
                     }
                 }
             }
@@ -296,8 +339,160 @@ fun SettingsScreen(
             )
 
             Spacer(Modifier.height(4.dp))
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Text(
+                        text = "Альтернативный провайдер",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "OpenAI-совместимый сервер: Mistral, OpenRouter, Ollama и другие. " +
+                            "Приложение отправляет запрос на адрес <Base URL>/chat/completions. " +
+                            "Провайдер выбирается в чате: панель персонажа → «Провайдер».",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .background(
+                            color = if (hasAltApiKey) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
+                            shape = CircleShape,
+                        )
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (hasAltApiKey) {
+                        "Ключ альтернативного провайдера сохранён на устройстве"
+                    } else {
+                        "Ключ альтернативного провайдера пока не сохранён"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (hasAltApiKey) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            OutlinedTextField(
+                value = altKey,
+                onValueChange = {
+                    altKey = it
+                    if (altError != null) altError = null
+                    altSaved = false
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Ключ API (альтернативный провайдер)") },
+                placeholder = {
+                    Text(
+                        if (hasAltApiKey) {
+                            "Ключ сохранён. Введите новый, чтобы заменить"
+                        } else {
+                            "Вставьте ключ API провайдера"
+                        }
+                    )
+                },
+                singleLine = true,
+                isError = altError != null,
+                visualTransformation = if (altVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { submitAltKey() }),
+                trailingIcon = {
+                    TextButton(onClick = { altVisible = !altVisible }) {
+                        Text(if (altVisible) "Скрыть" else "Показать")
+                    }
+                },
+                supportingText = {
+                    Text(
+                        text = altError ?: when {
+                            altSaved -> "Ключ сохранён."
+                            hasAltApiKey -> "Хранится в зашифрованном виде. Введите новый ключ, только чтобы заменить старый."
+                            else -> "Хранится в зашифрованном виде. Для Ollama без ключа поле можно не заполнять."
+                        },
+                        color = when {
+                            altError != null -> MaterialTheme.colorScheme.error
+                            altSaved -> MaterialTheme.colorScheme.secondary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                },
+                shape = RoundedCornerShape(16.dp),
+            )
+
+            Button(
+                onClick = { submitAltKey() },
+                enabled = !altSaving,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(50),
+            ) {
+                if (altSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                } else {
+                    Text(
+                        text = "Сохранить ключ альтернативного провайдера",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = altBaseUrlDraft,
+                onValueChange = {
+                    altBaseUrlDraft = it
+                    onSaveAltBaseUrl(it)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Base URL") },
+                placeholder = { Text("https://api.mistral.ai/v1") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Next,
+                ),
+                supportingText = {
+                    Text("Примеры: https://api.mistral.ai/v1, https://openrouter.ai/api/v1, http://192.168.1.10:11434/v1 (Ollama).")
+                },
+                shape = RoundedCornerShape(16.dp),
+            )
+
+            OutlinedTextField(
+                value = altModelDraft,
+                onValueChange = {
+                    altModelDraft = it
+                    onSaveAltModel(it)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Модель (альтернативный провайдер)") },
+                placeholder = { Text("mistral-small-latest, gpt-4o-mini, qwen2.5:7b") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                supportingText = {
+                    Text("Свободный ввод: точное имя модели, которое принимает сервер.")
+                },
+                shape = RoundedCornerShape(16.dp),
+            )
+
+            Spacer(Modifier.height(4.dp))
             Text(
-                text = "Модель ответов",
+                text = "Модель ответов Гигачат",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -415,7 +610,7 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Гигачат возвращает число токенов вместе с каждым ответом. Оно также пишется в лог приложения.",
+                        text = "Провайдер возвращает число токенов вместе с каждым ответом. Оно также пишется в лог приложения.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

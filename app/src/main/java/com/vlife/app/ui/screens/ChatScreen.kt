@@ -85,12 +85,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vlife.app.R
 import com.vlife.app.data.AI_BADGE
+import com.vlife.app.data.AiProvider
 import com.vlife.app.data.Character
 import com.vlife.app.data.ChatError
 import com.vlife.app.data.ChatMessage
 import com.vlife.app.ui.components.CharacterAvatar
 import com.vlife.app.ui.components.ChatsDrawerContent
 import com.vlife.app.ui.components.ModelPickerDialog
+import com.vlife.app.ui.components.ProviderPickerDialog
 import kotlinx.coroutines.launch
 
 @Composable
@@ -105,6 +107,10 @@ fun ChatScreen(
     availableModels: List<String>,
     modelsLoading: Boolean,
     modelsError: String?,
+    provider: AiProvider,
+    altModel: String,
+    onSelectProvider: (AiProvider) -> Unit,
+    onSaveAltModel: (String) -> Unit,
     onSend: (String) -> Unit,
     onRetry: () -> Unit,
     onRegenerate: () -> Unit,
@@ -122,6 +128,7 @@ fun ChatScreen(
     var draft by rememberSaveable(character.id) { mutableStateOf("") }
     var panelOpen by rememberSaveable(character.id) { mutableStateOf(false) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
+    var showProviderPicker by rememberSaveable { mutableStateOf(false) }
     val feedback = remember { mutableStateMapOf<Long, Int>() }
     val listState = rememberLazyListState()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -162,6 +169,21 @@ fun ChatScreen(
             },
             onRefresh = onRefreshModels,
             onDismiss = { showModelPicker = false },
+            provider = provider,
+            altModel = altModel,
+            onSelectAltModel = { model -> onSaveAltModel(model) },
+        )
+    }
+
+    if (showProviderPicker) {
+        ProviderPickerDialog(
+            selected = provider,
+            altModel = altModel,
+            onSelect = { choice ->
+                onSelectProvider(choice)
+                showProviderPicker = false
+            },
+            onDismiss = { showProviderPicker = false },
         )
     }
 
@@ -299,6 +321,8 @@ fun ChatScreen(
                 CharacterPanel(
                     character = character,
                     selectedModel = selectedModel,
+                    provider = provider,
+                    altModel = altModel,
                     onNewChat = {
                         panelOpen = false
                         onNewChat()
@@ -320,9 +344,10 @@ fun ChatScreen(
                         onEdit()
                     },
                     onOpenModel = {
-                        onRefreshModels()
+                        if (provider == AiProvider.GIGACHAT) onRefreshModels()
                         showModelPicker = true
                     },
+                    onOpenProvider = { showProviderPicker = true },
                     onClose = { panelOpen = false },
                 )
             }
@@ -780,12 +805,15 @@ private fun CircleActionButton(
 private fun CharacterPanel(
     character: Character,
     selectedModel: String?,
+    provider: AiProvider,
+    altModel: String,
     onNewChat: () -> Unit,
     onHistory: () -> Unit,
     onLorebook: () -> Unit,
     onMemory: () -> Unit,
     onCustomize: () -> Unit,
     onOpenModel: () -> Unit,
+    onOpenProvider: () -> Unit,
     onClose: () -> Unit,
 ) {
     Surface(
@@ -886,7 +914,17 @@ private fun CharacterPanel(
                 value = if (character.memory.isNotBlank()) "заполнена" else null,
                 onClick = onMemory,
             )
-            PanelRow(icon = R.drawable.ic_tune, title = "Модель", value = modelLabel(selectedModel), onClick = onOpenModel)
+            PanelRow(icon = R.drawable.ic_tune, title = "Провайдер", value = provider.title, onClick = onOpenProvider)
+            PanelRow(
+                icon = R.drawable.ic_tune,
+                title = "Модель",
+                value = if (provider == AiProvider.ALTERNATIVE) {
+                    altModel.ifBlank { "не задана" }
+                } else {
+                    modelLabel(selectedModel)
+                },
+                onClick = onOpenModel,
+            )
             if (!character.isBuiltin) {
                 PanelRow(icon = R.drawable.ic_edit, title = "Настроить", value = null, onClick = onCustomize)
             }

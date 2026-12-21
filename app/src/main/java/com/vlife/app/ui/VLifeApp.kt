@@ -137,6 +137,10 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     availableModels = state.availableModels,
                     modelsLoading = state.modelsLoading,
                     modelsError = state.modelsError,
+                    provider = state.provider,
+                    altModel = state.altModel,
+                    onSelectProvider = { provider -> viewModel.selectProvider(provider) },
+                    onSaveAltModel = { model -> viewModel.saveAltModel(model) },
                     onSend = { text -> viewModel.sendMessage(character.id, text) },
                     onRetry = { viewModel.retry(character.id) },
                     onRegenerate = { viewModel.regenerate(character.id) },
@@ -297,6 +301,9 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
 
         ROUTE_SETTINGS -> SettingsScreen(
             hasApiKey = state.hasApiKey,
+            hasAltApiKey = state.hasAltApiKey,
+            altBaseUrl = state.altBaseUrl,
+            altModel = state.altModel,
             selectedModel = state.selectedModel,
             availableModels = state.availableModels,
             modelsLoading = state.modelsLoading,
@@ -307,6 +314,11 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             onSaveKey = { key, onResult ->
                 viewModel.saveApiKey(key) { success -> onResult(success) }
             },
+            onSaveAltKey = { key, onResult ->
+                viewModel.saveAltApiKey(key) { success -> onResult(success) }
+            },
+            onSaveAltBaseUrl = { url -> viewModel.saveAltBaseUrl(url) },
+            onSaveAltModel = { model -> viewModel.saveAltModel(model) },
             onSelectModel = { model -> viewModel.selectModel(model) },
             onRefreshModels = { viewModel.refreshModels() },
             onMaxTokensChange = { tokens -> viewModel.selectMaxTokens(tokens) },

@@ -14,7 +14,18 @@ const val MEMORY_SUMMARY_STEP = 30
 /** Ограничение длины сводки (знаков), которая подмешивается в системный промпт. */
 const val MAX_MEMORY_CHARS = 1800
 
-/** Расход токенов, который Гигачат возвращает вместе с ответом. */
+/** Провайдер ответов: GigaChat или альтернативный OpenAI-совместимый сервер. */
+enum class AiProvider(val id: String, val title: String) {
+    GIGACHAT("gigachat", "GigaChat"),
+    ALTERNATIVE("alternative", "Альтернативный"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): AiProvider = entries.firstOrNull { it.id == id } ?: GIGACHAT
+    }
+}
+
+/** Расход токенов, который провайдер возвращает вместе с ответом. */
 data class TokenUsage(
     val promptTokens: Int,
     val completionTokens: Int,

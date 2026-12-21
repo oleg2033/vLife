@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Альтернативный провайдер (Mistral, OpenRouter, Ollama и другие) доверяет
+        системным корневым сертификатам. Проверка TLS не отключена.
+        HTTP разрешён, чтобы работали локальные серверы вроде Ollama.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <!--
+        Домены GigaChat: системные корни и сертификаты НУЦ Минцифры,
+        вшитые в APK (app/src/main/res/raw). Только HTTPS.
+    -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">api.giga.chat</domain>
+        <domain includeSubdomains="true">ngw.devices.sberbank.ru</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/russian_trusted_root_ca" />
+            <certificates src="@raw/russian_trusted_sub_ca" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

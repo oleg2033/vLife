@@ -14,18 +14,25 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.vlife.app.data.AiProvider
 
 /**
- * Меню выбора модели Гигачат. «Авто» — клиент сам берёт первую доступную модель.
+ * Меню выбора модели. Для GigaChat — список моделей («Авто» берёт первую доступную),
+ * для альтернативного провайдера — свободный ввод имени модели.
  */
 @Composable
 fun ModelPickerDialog(
@@ -36,7 +43,59 @@ fun ModelPickerDialog(
     onSelect: (String?) -> Unit,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
+    provider: AiProvider = AiProvider.GIGACHAT,
+    altModel: String = "",
+    onSelectAltModel: ((String) -> Unit)? = null,
 ) {
+    if (provider == AiProvider.ALTERNATIVE && onSelectAltModel != null) {
+        var draft by remember(altModel) { mutableStateOf(altModel) }
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = {
+                Text(
+                    text = "Модель провайдера",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Введите имя модели, которое принимает сервер. Например: mistral-small-latest, gpt-4o-mini, qwen2.5:7b.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Модель") },
+                        singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSelectAltModel(draft.trim())
+                        onDismiss()
+                    },
+                    enabled = draft.isNotBlank(),
+                ) {
+                    Text("Сохранить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) {
+                    Text("Закрыть")
+                }
+            },
+        )
+        return
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,

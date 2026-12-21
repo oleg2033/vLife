@@ -36,8 +36,8 @@ import javax.net.ssl.X509TrustManager
 
 class GigaChatException(
     message: String,
-    val needsApiKey: Boolean = false,
-) : Exception(message)
+    needsApiKey: Boolean = false,
+) : AiException(message, needsApiKey)
 
 /**
  * Клиент официального GigaChat REST API.
@@ -47,7 +47,7 @@ class GigaChatException(
  * В доверенные корни добавлены сертификаты НУЦ Минцифры: без них Android
  * не доверяет сертификатам api.giga.chat и ngw.devices.sberbank.ru.
  */
-class GigaChatClient(context: Context) {
+class GigaChatClient(context: Context) : AiClient {
 
     private val appContext = context.applicationContext
 
@@ -72,12 +72,13 @@ class GigaChatClient(context: Context) {
      * Отправляет персонажу системную инструкцию и последние сообщения диалога.
      * Возвращает текст ответа и расход токенов. Ошибки приходят с понятным русским текстом.
      */
-    suspend fun sendMessage(
+    override suspend fun sendMessage(
         apiKey: String,
         systemPrompt: String,
         history: List<ChatMessage>,
-        model: String? = null,
-        maxTokens: Int = DEFAULT_MAX_TOKENS,
+        model: String?,
+        maxTokens: Int,
+        baseUrl: String?,
     ): ChatResult = withContext(Dispatchers.IO) {
         val key = requireKey(apiKey)
         val requestMessages = buildRequestMessages(systemPrompt, history)
@@ -88,12 +89,13 @@ class GigaChatClient(context: Context) {
      * Просит модель обновить краткую сводку (память) диалога.
      * В запрос идут только старые сообщения, которые уже не помещаются в активное окно.
      */
-    suspend fun summarizeMemory(
+    override suspend fun summarizeMemory(
         apiKey: String,
         existingMemory: String,
         messages: List<ChatMessage>,
-        model: String? = null,
-        maxTokens: Int = SUMMARY_MAX_TOKENS,
+        model: String?,
+        maxTokens: Int,
+        baseUrl: String?,
     ): String = withContext(Dispatchers.IO) {
         val key = requireKey(apiKey)
         val requestMessages = JSONArray()

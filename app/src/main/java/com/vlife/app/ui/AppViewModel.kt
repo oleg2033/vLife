@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.vlife.app.data.ACTIVE_HISTORY_MESSAGES
+import com.vlife.app.data.AiProvider
 import com.vlife.app.data.AppDatabase
 import com.vlife.app.data.AvatarStore
 import com.vlife.app.data.BUILT_IN_AUTHOR
@@ -18,8 +19,10 @@ import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.SecureKeyStore
 import com.vlife.app.data.TokenUsage
 import com.vlife.app.data.systemInstruction
+import com.vlife.app.network.AiClient
+import com.vlife.app.network.AiException
 import com.vlife.app.network.GigaChatClient
-import com.vlife.app.network.GigaChatException
+import com.vlife.app.network.OpenAiCompatibleClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +40,10 @@ data class AppUiState(
     val sendingIds: Set<Long> = emptySet(),
     val errors: Map<Long, ChatError> = emptyMap(),
     val hasApiKey: Boolean = false,
+    val provider: AiProvider = AiProvider.GIGACHAT,
+    val hasAltApiKey: Boolean = false,
+    val altBaseUrl: String = "",
+    val altModel: String = "",
     val loaded: Boolean = false,
     val availableModels: List<String> = emptyList(),
     val selectedModel: String? = null,
@@ -52,7 +59,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase(application)
     private val keyStore = SecureKeyStore(application)
-    private val client = GigaChatClient(application)
+    private val gigaChatClient = GigaChatClient(application)
+    private val openAiClient = OpenAiCompatibleClient()
     private val prefs = application.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(AppUiState())
@@ -60,8 +68,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            val (characters, hasKey) = withContext(Dispatchers.IO) {
-                db.getCharacters() to keyStore.hasApiKey()
+            val (characters, hasKey, hasAltKey) = withContext(Dispatchers.IO) {
+                Triple(db.getCharacters(), keyStore.hasApiKey(), keyStore.hasAltApiKey())
             }
             val savedModel = prefs.getString(KEY_SELECTED_MODEL, null)
             val savedMaxTokens = prefs.getInt(KEY_MAX_TOKENS, GigaChatClient.DEFAULT_MAX_TOKENS)
@@ -70,6 +78,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     characters = characters,
                     hasApiKey = hasKey,
+                    provider = AiProvider.fromId(prefs.getString(KEY_PROVIDER, null)),
+                    hasAltApiKey = hasAltKey,
+                    altBaseUrl = prefs.getString(KEY_ALT_BASE_URL, "").orEmpty(),
+                    altModel = prefs.getString(KEY_ALT_MODEL, "").orEmpty(),
                     selectedModel = savedModel,
                     maxTokens = savedMaxTokens,
                     lastUsage = readLastUsage(),
@@ -338,11 +350,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (saved) {
-                client.invalidateToken()
+                gigaChatClient.invalidateToken()
                 _uiState.update { it.copy(hasApiKey = normalized.isNotBlank()) }
                 if (normalized.isNotBlank()) refreshModels()
             }
             onFinished(saved)
+        }
+    }
+
+    /** Сохраняет ключ альтернативного провайдера в зашифрованном хранилище. */
+    fun saveAltApiKey(rawKey: String, onFinished: (Boolean) -> Unit) {
+        val normalized = normalizeApiKey(rawKey)
+        viewModelScope.launch {
+            val saved = try {
+                withContext(Dispatchers.IO) { keyStore.saveAltApiKey(normalized) }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (saved) {
+                _uiState.update { it.copy(hasAltApiKey = normalized.isNotBlank()) }
+            }
+            onFinished(saved)
+        }
+    }
+
+    /** Сохраняет Base URL альтернативного провайдера. */
+    fun saveAltBaseUrl(value: String) {
+        val normalized = value.trim()
+        prefs.edit().putString(KEY_ALT_BASE_URL, normalized).apply()
+        _uiState.update { it.copy(altBaseUrl = normalized) }
+    }
+
+    /** Сохраняет свободно введённое имя модели альтернативного провайдера. */
+    fun saveAltModel(value: String) {
+        val normalized = value.trim()
+        prefs.edit().putString(KEY_ALT_MODEL, normalized).apply()
+        _uiState.update { it.copy(altModel = normalized) }
+    }
+
+    /** Выбирает провайдера для чата: GigaChat или альтернативный. */
+    fun selectProvider(provider: AiProvider) {
+        prefs.edit().putString(KEY_PROVIDER, provider.id).apply()
+        _uiState.update { it.copy(provider = provider) }
+        if (provider == AiProvider.GIGACHAT && _uiState.value.hasApiKey && _uiState.value.availableModels.isEmpty()) {
+            refreshModels()
         }
     }
 
@@ -391,9 +445,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             var error: String? = null
             val success = try {
                 withContext(Dispatchers.IO) {
-                    val apiKey = keyStore.getApiKey()
-                    if (apiKey.isBlank()) {
-                        error = "Ключ API не указан. Откройте настройки и сохраните ключ."
+                    val config = resolveProviderConfig()
+                    if (config.error != null) {
+                        error = config.error.message
                         return@withContext false
                     }
                     val character = db.getCharacter(characterId)
@@ -410,18 +464,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val from = if (oldCount > character.memoryCovered) character.memoryCovered else 0
                     val chunk = messages.subList(from, oldCount)
-                    val summary = client.summarizeMemory(
-                        apiKey = apiKey,
+                    val summary = clientFor(config.provider).summarizeMemory(
+                        apiKey = config.apiKey,
                         existingMemory = character.memory,
                         messages = chunk,
-                        model = _uiState.value.selectedModel,
+                        model = config.model,
+                        baseUrl = config.baseUrl,
                     )
                     db.updateMemory(characterId, summary.trim(), covered = oldCount)
                     true
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: GigaChatException) {
+            } catch (e: AiException) {
                 error = e.message ?: "Не удалось обновить сводку. Повторите попытку."
                 false
             } catch (_: Exception) {
@@ -451,7 +506,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             _uiState.update { it.copy(modelsLoading = true, modelsError = null) }
             try {
-                val models = client.fetchModels(apiKey)
+                val models = gigaChatClient.fetchModels(apiKey)
                 _uiState.update {
                     it.copy(
                         availableModels = models,
@@ -461,7 +516,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: GigaChatException) {
+            } catch (e: AiException) {
                 _uiState.update {
                     it.copy(
                         modelsLoading = false,
@@ -572,15 +627,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun requestReply(characterId: Long) {
         try {
-            val apiKey = withContext(Dispatchers.IO) { keyStore.getApiKey() }
-            if (apiKey.isBlank()) {
-                fail(
-                    characterId,
-                    ChatError(
-                        "Ключ API не указан. Откройте настройки, сохраните ключ и нажмите «Повторить».",
-                        needsApiKey = true,
-                    ),
-                )
+            val config = resolveProviderConfig()
+            if (config.error != null) {
+                fail(characterId, config.error)
                 return
             }
 
@@ -597,12 +646,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            val result = client.sendMessage(
-                apiKey = apiKey,
+            val result = clientFor(config.provider).sendMessage(
+                apiKey = config.apiKey,
                 systemPrompt = character.systemInstruction(lorebook, history),
                 history = history,
-                model = _uiState.value.selectedModel,
+                model = config.model,
                 maxTokens = _uiState.value.maxTokens,
+                baseUrl = config.baseUrl,
             )
             recordUsage(result.usage)
             val reply = result.content
@@ -625,10 +675,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             reloadCharacters()
             // Если старых сообщений накопилось много, обновляем память в фоне.
-            maybeAutoSummarize(characterId, apiKey)
+            maybeAutoSummarize(characterId, config)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: GigaChatException) {
+        } catch (e: AiException) {
             fail(
                 characterId,
                 ChatError(
@@ -674,7 +724,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * MEMORY_SUMMARY_STEP новых сообщений. Ошибки здесь не показываются:
      * сводка попробует обновиться при следующем ответе или вручную.
      */
-    private suspend fun maybeAutoSummarize(characterId: Long, apiKey: String) {
+    private suspend fun maybeAutoSummarize(characterId: Long, config: ProviderConfig) {
         try {
             val updated = withContext(Dispatchers.IO) {
                 val current = db.getCharacter(characterId) ?: return@withContext false
@@ -682,11 +732,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val oldCount = messages.size - ACTIVE_HISTORY_MESSAGES
                 if (oldCount - current.memoryCovered < MEMORY_SUMMARY_STEP) return@withContext false
                 val chunk = messages.subList(current.memoryCovered, oldCount)
-                val summary = client.summarizeMemory(
-                    apiKey = apiKey,
+                val summary = clientFor(config.provider).summarizeMemory(
+                    apiKey = config.apiKey,
                     existingMemory = current.memory,
                     messages = chunk,
-                    model = _uiState.value.selectedModel,
+                    model = config.model,
+                    baseUrl = config.baseUrl,
                 )
                 db.updateMemory(characterId, summary.trim(), covered = oldCount)
                 true
@@ -696,6 +747,66 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             throw e
         } catch (_: Exception) {
             // Тихая ошибка: повторим позже.
+        }
+    }
+
+    private fun clientFor(provider: AiProvider): AiClient =
+        if (provider == AiProvider.ALTERNATIVE) openAiClient else gigaChatClient
+
+    private data class ProviderConfig(
+        val provider: AiProvider,
+        val apiKey: String,
+        val model: String?,
+        val baseUrl: String?,
+        val error: ChatError? = null,
+    )
+
+    /**
+     * Берёт ключ, модель и адрес выбранного провайдера. Если данных не хватает,
+     * возвращает понятную ошибку с кнопкой перехода в настройки.
+     */
+    private suspend fun resolveProviderConfig(): ProviderConfig {
+        val state = _uiState.value
+        return when (state.provider) {
+            AiProvider.GIGACHAT -> {
+                val key = withContext(Dispatchers.IO) { keyStore.getApiKey() }
+                if (key.isBlank()) {
+                    ProviderConfig(
+                        provider = AiProvider.GIGACHAT,
+                        apiKey = "",
+                        model = state.selectedModel,
+                        baseUrl = null,
+                        error = ChatError(
+                            "Ключ API Гигачат не указан. Откройте настройки, сохраните ключ и нажмите «Повторить».",
+                            needsApiKey = true,
+                        ),
+                    )
+                } else {
+                    ProviderConfig(AiProvider.GIGACHAT, key, state.selectedModel, null)
+                }
+            }
+            AiProvider.ALTERNATIVE -> {
+                val key = withContext(Dispatchers.IO) { keyStore.getAltApiKey() }
+                val baseUrl = state.altBaseUrl.trim()
+                val model = state.altModel.trim()
+                val error = when {
+                    baseUrl.isBlank() -> ChatError(
+                        "Не указан Base URL альтернативного провайдера. Откройте настройки и заполните поле «Base URL».",
+                        needsApiKey = true,
+                    )
+                    !baseUrl.startsWith("http://", ignoreCase = true) &&
+                        !baseUrl.startsWith("https://", ignoreCase = true) -> ChatError(
+                        "Неверный Base URL. Адрес должен начинаться с http:// или https://. Проверьте настройки.",
+                        needsApiKey = true,
+                    )
+                    model.isBlank() -> ChatError(
+                        "Не указана модель альтернативного провайдера. Откройте настройки и введите модель.",
+                        needsApiKey = true,
+                    )
+                    else -> null
+                }
+                ProviderConfig(AiProvider.ALTERNATIVE, key, model, baseUrl, error)
+            }
         }
     }
 
@@ -733,7 +844,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        client.invalidateToken()
+        gigaChatClient.invalidateToken()
         db.close()
         super.onCleared()
     }
@@ -741,6 +852,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private const val PREFS_NAME = "vlife_prefs"
         private const val KEY_SELECTED_MODEL = "selected_model"
+        private const val KEY_PROVIDER = "provider"
+        private const val KEY_ALT_BASE_URL = "alt_base_url"
+        private const val KEY_ALT_MODEL = "alt_model"
         private const val KEY_MAX_TOKENS = "max_tokens"
         private const val KEY_LAST_PROMPT_TOKENS = "last_prompt_tokens"
         private const val KEY_LAST_COMPLETION_TOKENS = "last_completion_tokens"
