@@ -54,9 +54,13 @@ class GigaChatClient(context: Context) {
     @Volatile
     private var cachedForKey: String? = null
 
+    @Volatile
+    private var cachedModel: String? = null
+
     fun invalidateToken() {
         cachedToken = null
         cachedForKey = null
+        cachedModel = null
     }
 
     /**
@@ -78,9 +82,10 @@ class GigaChatClient(context: Context) {
 
         val requestMessages = buildRequestMessages(systemPrompt, history)
         var token = getAccessToken(key, forceRefresh = false)
+        var model = resolveModel(token)
 
         var response = try {
-            executeChat(token, requestMessages)
+            executeChat(token, model, requestMessages)
         } catch (e: IOException) {
             throw mapNetworkError(e)
         }
@@ -90,8 +95,9 @@ class GigaChatClient(context: Context) {
             response.close()
             invalidateToken()
             token = getAccessToken(key, forceRefresh = true)
+            model = resolveModel(token)
             response = try {
-                executeChat(token, requestMessages)
+                executeChat(token, model, requestMessages)
             } catch (e: IOException) {
                 throw mapNetworkError(e)
             }
@@ -175,9 +181,49 @@ class GigaChatClient(context: Context) {
         }
     }
 
-    private fun executeChat(token: String, messages: JSONArray): Response {
+    /**
+     * Берёт идентификатор доступной чат-модели из GET /v1/models.
+     * Старые имена моделей (например, «GigaChat») сервис больше не принимает
+     * и отвечает 404, поэтому список запрашивается у API.
+     */
+    private fun resolveModel(token: String): String {
+        cachedModel?.let { return it }
+        val request = Request.Builder()
+            .url(MODELS_URL)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        val fromApi = try {
+            httpClient.newCall(request).execute().use { result ->
+                if (!result.isSuccessful) return@use null
+                pickModel(result.body?.string().orEmpty())
+            }
+        } catch (_: IOException) {
+            null
+        }
+        val chosen = fromApi ?: DEFAULT_MODEL
+        cachedModel = chosen
+        return chosen
+    }
+
+    private fun pickModel(rawBody: String): String? {
+        val ids = try {
+            val data = JSONObject(rawBody).optJSONArray("data") ?: return null
+            (0 until data.length()).mapNotNull { index ->
+                data.optJSONObject(index)?.optString("id")?.takeIf { it.isNotBlank() }
+            }
+        } catch (_: JSONException) {
+            return null
+        }
+        if (ids.isEmpty()) return null
+        PREFERRED_MODELS.firstOrNull { it in ids }?.let { return it }
+        return ids.firstOrNull { !it.contains("embedding", ignoreCase = true) }
+    }
+
+    private fun executeChat(token: String, model: String, messages: JSONArray): Response {
         val payload = JSONObject()
-            .put("model", MODEL)
+            .put("model", model)
             .put("messages", messages)
 
         val request = Request.Builder()
@@ -240,7 +286,7 @@ class GigaChatClient(context: Context) {
         400 -> "Гигачат отклонил запрос. Проверьте ключ API и попробуйте ещё раз."
         401 -> "Доступ к Гигачат не подтверждён. Проверьте ключ API в настройках."
         403 -> "Доступ к Гигачат запрещён. Проверьте, что ключ API активен и у тарифа есть доступ."
-        404 -> "Сервис Гигачат не найден. Проверьте адрес API."
+        404 -> "Гигачат не нашёл запрошенную модель. Обновите приложение или проверьте ключ API."
         413 -> "Сообщение слишком длинное. Сократите текст и повторите."
         429 -> "Слишком много запросов к Гигачат. Подождите немного и повторите."
         in 500..599 -> "Сервис Гигачат временно недоступен. Повторите попытку позже."
@@ -348,8 +394,17 @@ class GigaChatClient(context: Context) {
     companion object {
         const val OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
         const val CHAT_URL = "https://api.giga.chat/v1/chat/completions"
+        const val MODELS_URL = "https://api.giga.chat/v1/models"
         const val SCOPE = "GIGACHAT_API_PERS"
-        const val MODEL = "GigaChat"
+        const val DEFAULT_MODEL = "GigaChat-2-Lite"
+
+        private val PREFERRED_MODELS = listOf(
+            "GigaChat-3-Ultra",
+            "GigaChat-2-Max",
+            "GigaChat-2-Pro",
+            "GigaChat-2-Lite",
+            "GigaChat",
+        )
 
         private const val MAX_HISTORY_MESSAGES = 40
         private const val TOKEN_REFRESH_MARGIN_MS = 60_000L
