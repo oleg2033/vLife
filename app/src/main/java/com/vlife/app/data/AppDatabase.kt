@@ -305,6 +305,12 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         }
     }
 
+    /** Сохраняет путь к файлу аватара персонажа. */
+    fun updateAvatar(characterId: Long, avatar: String): Boolean {
+        val values = ContentValues().apply { put("avatar", avatar) }
+        return writableDatabase.update("characters", values, "id = ?", arrayOf(characterId.toString())) > 0
+    }
+
     /**
      * Сохраняет сводку (память) диалога. Если передан covered, отмечает,
      * сколько сообщений уже учтено в сводке.

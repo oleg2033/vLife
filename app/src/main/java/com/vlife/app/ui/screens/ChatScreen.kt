@@ -274,7 +274,6 @@ fun ChatScreen(
                     isSending = isSending,
                     onSend = sendDraft,
                     onVoice = { Toast.makeText(context, "Голосовые сообщения пока недоступны", Toast.LENGTH_SHORT).show() },
-                    onImage = { Toast.makeText(context, "Отправка картинок пока недоступна", Toast.LENGTH_SHORT).show() },
                     modifier = Modifier.navigationBarsPadding(),
                 )
             }
@@ -669,7 +668,6 @@ private fun ChatInputBar(
     isSending: Boolean,
     onSend: () -> Unit,
     onVoice: () -> Unit,
-    onImage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val canSend = draft.isNotBlank() && !isSending
@@ -742,15 +740,6 @@ private fun ChatInputBar(
                     painter = painterResource(R.drawable.ic_mic),
                     contentDescription = null,
                     modifier = Modifier.size(21.dp),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            Spacer(Modifier.width(6.dp))
-            CircleActionButton(contentDescription = "Картинка", onClick = onImage) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_image),
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
                     tint = MaterialTheme.colorScheme.onSurface,
                 )
             }

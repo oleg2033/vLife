@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.vlife.app.data.ACTIVE_HISTORY_MESSAGES
 import com.vlife.app.data.AppDatabase
+import com.vlife.app.data.AvatarStore
 import com.vlife.app.data.BUILT_IN_AUTHOR
 import com.vlife.app.data.Character
 import com.vlife.app.data.ChatError
@@ -224,31 +225,55 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lorebook: List<LorebookEntryDraft>? = null,
         onFinished: (Boolean) -> Unit,
     ) {
+        val appContext = getApplication<Application>()
         viewModelScope.launch {
             val success = try {
                 withContext(Dispatchers.IO) {
+                    val isPhoto = AvatarStore.isLocalPath(avatar)
                     if (id == null) {
-                        db.insertCustomCharacter(
+                        val newId = db.insertCustomCharacter(
                             name = name,
                             slogan = slogan,
                             description = description,
                             greeting = greeting,
-                            avatar = avatar,
+                            avatar = if (isPhoto) "" else avatar,
                             author = author.ifBlank { BUILT_IN_AUTHOR },
                             lorebook = lorebook.orEmpty(),
                         )
+                        if (isPhoto) {
+                            val finalPath = AvatarStore.finalize(appContext, avatar, newId)
+                            db.updateAvatar(newId, finalPath ?: "✨")
+                        }
                         true
                     } else {
-                        db.updateCustomCharacter(
+                        val oldAvatar = db.getCharacter(id)?.avatar
+                        val finalAvatar = if (isPhoto) {
+                            AvatarStore.finalize(appContext, avatar, id) ?: "✨"
+                        } else {
+                            avatar
+                        }
+                        val updated = db.updateCustomCharacter(
                             id = id,
                             name = name,
                             slogan = slogan,
                             description = description,
                             greeting = greeting,
-                            avatar = avatar,
+                            avatar = finalAvatar,
                             author = author.ifBlank { BUILT_IN_AUTHOR },
                             lorebook = lorebook,
                         )
+                        if (updated && AvatarStore.isLocalPath(oldAvatar.orEmpty())) {
+                            val oldFile = AvatarStore.fileFromPath(oldAvatar.orEmpty())
+                            val newFile = if (AvatarStore.isLocalPath(finalAvatar)) {
+                                AvatarStore.fileFromPath(finalAvatar)
+                            } else {
+                                null
+                            }
+                            if (newFile == null || oldFile.absolutePath != newFile.absolutePath) {
+                                AvatarStore.delete(oldAvatar)
+                            }
+                        }
+                        updated
                     }
                 }
             } catch (e: CancellationException) {
@@ -268,7 +293,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteCharacter(id: Long, onFinished: (Boolean) -> Unit) {
         viewModelScope.launch {
             val deleted = try {
-                withContext(Dispatchers.IO) { db.deleteCustomCharacter(id) }
+                withContext(Dispatchers.IO) {
+                    val avatar = db.getCharacter(id)?.avatar
+                    val ok = db.deleteCustomCharacter(id)
+                    if (ok && AvatarStore.isLocalPath(avatar.orEmpty())) {
+                        AvatarStore.delete(avatar)
+                    }
+                    ok
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

@@ -2,6 +2,7 @@ package com.vlife.app.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vlife.app.R
+import com.vlife.app.data.AvatarStore
 import com.vlife.app.data.BUILT_IN_AUTHOR
 import com.vlife.app.data.Character
 import com.vlife.app.data.CharacterJson
@@ -154,6 +156,23 @@ fun CharacterEditScreen(
                         Toast.LENGTH_LONG,
                     ).show()
                 }
+        }
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val path = withContext(Dispatchers.IO) { AvatarStore.importFromUri(context, uri) }
+            if (path != null) {
+                avatar = path
+                showEmojiPicker = false
+            } else {
+                Toast.makeText(
+                    context,
+                    "Не удалось загрузить фото. Попробуйте другое изображение.",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
         }
     }
 
@@ -290,20 +309,69 @@ fun CharacterEditScreen(
                 }
             }
 
-            if (showEmojiPicker) {
-                Spacer(Modifier.height(14.dp))
-                val choices = remember(avatar) {
-                    if (avatar.isNotBlank() && avatar !in EmojiChoices) listOf(avatar) + EmojiChoices else EmojiChoices
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    onClick = {
+                        photoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_image),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text("Фото из галереи", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                    }
                 }
+                Surface(
+                    onClick = { showEmojiPicker = !showEmojiPicker },
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Эмодзи", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+            if (AvatarStore.isLocalPath(avatar)) {
+                TextButton(onClick = { avatar = "✨" }) {
+                    Text("Убрать фото", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            if (showEmojiPicker) {
+                Spacer(Modifier.height(10.dp))
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(choices) { emoji ->
+                    items(EmojiChoices) { emoji ->
                         EmojiOption(
                             emoji = emoji,
                             selected = emoji == avatar,
-                            onClick = { avatar = emoji },
+                            onClick = {
+                                avatar = emoji
+                                showEmojiPicker = false
+                            },
                         )
                     }
                 }
