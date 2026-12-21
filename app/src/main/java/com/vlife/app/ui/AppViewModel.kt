@@ -4,9 +4,12 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.vlife.app.data.AppDatabase
+import com.vlife.app.data.BUILT_IN_AUTHOR
+import com.vlife.app.data.Character
 import com.vlife.app.data.ChatError
 import com.vlife.app.data.ChatMessage
-import com.vlife.app.data.Character
+import com.vlife.app.data.LorebookEntry
+import com.vlife.app.data.LorebookEntryDraft
 import com.vlife.app.data.ROLE_ASSISTANT
 import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.SecureKeyStore
@@ -31,6 +34,12 @@ data class AppUiState(
     val errors: Map<Long, ChatError> = emptyMap(),
     val hasApiKey: Boolean = false,
     val loaded: Boolean = false,
+    val availableModels: List<String> = emptyList(),
+    val selectedModel: String? = null,
+    val modelsLoading: Boolean = false,
+    val modelsError: String? = null,
+    val lorebook: List<LorebookEntry> = emptyList(),
+    val lorebookCharacterId: Long? = null,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -38,6 +47,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AppDatabase(application)
     private val keyStore = SecureKeyStore(application)
     private val client = GigaChatClient(application)
+    private val prefs = application.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(AppUiState())
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
@@ -47,7 +57,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val (characters, hasKey) = withContext(Dispatchers.IO) {
                 db.getCharacters() to keyStore.hasApiKey()
             }
-            _uiState.update { it.copy(characters = characters, hasApiKey = hasKey, loaded = true) }
+            val savedModel = prefs.getString(KEY_SELECTED_MODEL, null)
+            _uiState.update {
+                it.copy(
+                    characters = characters,
+                    hasApiKey = hasKey,
+                    selectedModel = savedModel,
+                    loaded = true,
+                )
+            }
+            if (hasKey) refreshModels()
         }
     }
 
@@ -70,6 +89,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     messagesLoading = false,
                 )
             }
+            reloadCharacters()
         }
     }
 
@@ -101,6 +121,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             refreshMessagesIfActive(characterId)
+            reloadCharacters()
             requestReply(characterId)
         }
     }
@@ -118,22 +139,107 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Удаляет последний ответ персонажа и просит модель написать новый вариант.
+     */
+    fun regenerate(characterId: Long) {
+        if (characterId in _uiState.value.sendingIds) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    sendingIds = it.sendingIds + characterId,
+                    errors = it.errors - characterId,
+                )
+            }
+            try {
+                val messages = withContext(Dispatchers.IO) {
+                    db.deleteLastAssistantMessage(characterId)
+                    db.getMessages(characterId)
+                }
+                _uiState.update { state ->
+                    if (state.activeCharacterId == characterId) state.copy(messages = messages) else state
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                fail(characterId, ChatError("Не удалось обновить ответ. Повторите попытку."))
+                return@launch
+            }
+            requestReply(characterId)
+        }
+    }
+
+    /**
+     * Начинает новый чат с персонажем: очищает переписку и оставляет приветствие.
+     */
+    fun newChat(characterId: Long, onFinished: (Boolean) -> Unit = {}) {
+        if (characterId in _uiState.value.sendingIds) {
+            onFinished(false)
+            return
+        }
+        viewModelScope.launch {
+            val messages = try {
+                withContext(Dispatchers.IO) {
+                    db.clearChat(characterId)
+                    db.getMessages(characterId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                onFinished(false)
+                return@launch
+            }
+            _uiState.update { state ->
+                if (state.activeCharacterId == characterId) {
+                    state.copy(
+                        messages = messages,
+                        errors = state.errors - characterId,
+                    )
+                } else {
+                    state
+                }
+            }
+            reloadCharacters()
+            onFinished(true)
+        }
+    }
+
     fun saveCharacter(
         id: Long?,
         name: String,
+        slogan: String,
         description: String,
         greeting: String,
         avatar: String,
+        author: String,
+        lorebook: List<LorebookEntryDraft>? = null,
         onFinished: (Boolean) -> Unit,
     ) {
         viewModelScope.launch {
             val success = try {
                 withContext(Dispatchers.IO) {
                     if (id == null) {
-                        db.insertCustomCharacter(name, description, greeting, avatar)
+                        db.insertCustomCharacter(
+                            name = name,
+                            slogan = slogan,
+                            description = description,
+                            greeting = greeting,
+                            avatar = avatar,
+                            author = author.ifBlank { BUILT_IN_AUTHOR },
+                            lorebook = lorebook.orEmpty(),
+                        )
                         true
                     } else {
-                        db.updateCustomCharacter(id, name, description, greeting, avatar)
+                        db.updateCustomCharacter(
+                            id = id,
+                            name = name,
+                            slogan = slogan,
+                            description = description,
+                            greeting = greeting,
+                            avatar = avatar,
+                            author = author.ifBlank { BUILT_IN_AUTHOR },
+                            lorebook = lorebook,
+                        )
                     }
                 }
             } catch (e: CancellationException) {
@@ -143,8 +249,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (success) {
-                val characters = withContext(Dispatchers.IO) { db.getCharacters() }
-                _uiState.update { it.copy(characters = characters) }
+                reloadCharacters()
+                if (id != null && lorebook != null) loadLorebook(id)
             }
             onFinished(success)
         }
@@ -169,6 +275,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         activeCharacterId = if (state.activeCharacterId == id) null else state.activeCharacterId,
                         sendingIds = state.sendingIds - id,
                         errors = state.errors - id,
+                        lorebook = if (state.lorebookCharacterId == id) emptyList() else state.lorebook,
+                        lorebookCharacterId = if (state.lorebookCharacterId == id) null else state.lorebookCharacterId,
                     )
                 }
             }
@@ -191,8 +299,156 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (saved) {
                 client.invalidateToken()
                 _uiState.update { it.copy(hasApiKey = normalized.isNotBlank()) }
+                if (normalized.isNotBlank()) refreshModels()
             }
             onFinished(saved)
+        }
+    }
+
+    fun selectModel(model: String?) {
+        val normalized = model?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalized == null) {
+            prefs.edit().remove(KEY_SELECTED_MODEL).apply()
+        } else {
+            prefs.edit().putString(KEY_SELECTED_MODEL, normalized).apply()
+        }
+        _uiState.update { it.copy(selectedModel = normalized) }
+    }
+
+    /**
+     * Загружает список доступных моделей Гигачат для меню выбора модели.
+     */
+    fun refreshModels() {
+        if (_uiState.value.modelsLoading) return
+        viewModelScope.launch {
+            val apiKey = withContext(Dispatchers.IO) { keyStore.getApiKey() }
+            if (apiKey.isBlank()) {
+                _uiState.update {
+                    it.copy(
+                        modelsLoading = false,
+                        modelsError = "Сначала сохраните ключ API в настройках.",
+                    )
+                }
+                return@launch
+            }
+            _uiState.update { it.copy(modelsLoading = true, modelsError = null) }
+            try {
+                val models = client.fetchModels(apiKey)
+                _uiState.update {
+                    it.copy(
+                        availableModels = models,
+                        modelsLoading = false,
+                        modelsError = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GigaChatException) {
+                _uiState.update {
+                    it.copy(
+                        modelsLoading = false,
+                        modelsError = e.message ?: "Не удалось загрузить список моделей.",
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update {
+                    it.copy(
+                        modelsLoading = false,
+                        modelsError = "Не удалось загрузить список моделей. Повторите попытку.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadLorebook(characterId: Long) {
+        _uiState.update { state ->
+            state.copy(
+                lorebookCharacterId = characterId,
+                lorebook = if (state.lorebookCharacterId == characterId) state.lorebook else emptyList(),
+            )
+        }
+        viewModelScope.launch {
+            val entries = withContext(Dispatchers.IO) { db.getLorebook(characterId) }
+            _uiState.update { state ->
+                if (state.lorebookCharacterId == characterId) state.copy(lorebook = entries) else state
+            }
+        }
+    }
+
+    fun saveLorebookEntry(
+        characterId: Long,
+        entryId: Long?,
+        title: String,
+        keys: List<String>,
+        content: String,
+        onFinished: (Boolean) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val success = try {
+                withContext(Dispatchers.IO) {
+                    if (entryId == null) {
+                        db.insertLorebookEntry(characterId, title, keys, content)
+                    } else {
+                        db.updateLorebookEntry(entryId, title, keys, content)
+                    }
+                    true
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (success) refreshLorebook(characterId)
+            onFinished(success)
+        }
+    }
+
+    fun deleteLorebookEntry(characterId: Long, entryId: Long, onFinished: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val success = try {
+                withContext(Dispatchers.IO) { db.deleteLorebookEntry(entryId) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (success) refreshLorebook(characterId)
+            onFinished(success)
+        }
+    }
+
+    /**
+     * Добавляет записи Lorebook из JSON-файла к уже существующим.
+     * Возвращает число добавленных записей или -1 при ошибке.
+     */
+    fun importLorebook(
+        characterId: Long,
+        drafts: List<LorebookEntryDraft>,
+        onFinished: (Int) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val count = try {
+                withContext(Dispatchers.IO) {
+                    drafts.forEach { draft ->
+                        db.insertLorebookEntry(characterId, draft.title, draft.keys, draft.content)
+                    }
+                    drafts.size
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                -1
+            }
+            if (count > 0) refreshLorebook(characterId)
+            onFinished(count)
+        }
+    }
+
+    private suspend fun refreshLorebook(characterId: Long) {
+        val entries = withContext(Dispatchers.IO) { db.getLorebook(characterId) }
+        _uiState.update { state ->
+            if (state.lorebookCharacterId == characterId) state.copy(lorebook = entries) else state
         }
     }
 
@@ -210,9 +466,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            val (character, history) = withContext(Dispatchers.IO) {
+            val (character, history, lorebook) = withContext(Dispatchers.IO) {
                 val loadedCharacter = db.getCharacter(characterId)
-                loadedCharacter to if (loadedCharacter != null) db.getMessages(characterId) else emptyList()
+                Triple(
+                    loadedCharacter,
+                    if (loadedCharacter != null) db.getMessages(characterId) else emptyList(),
+                    if (loadedCharacter != null) db.getLorebook(characterId) else emptyList(),
+                )
             }
             if (character == null) {
                 fail(characterId, ChatError("Персонаж не найден. Вернитесь к списку персонажей."))
@@ -221,8 +481,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
             val reply = client.sendMessage(
                 apiKey = apiKey,
-                systemPrompt = character.systemInstruction(),
+                systemPrompt = character.systemInstruction(lorebook, history),
                 history = history,
+                model = _uiState.value.selectedModel,
             )
 
             val updatedMessages = withContext(Dispatchers.IO) {
@@ -241,6 +502,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     },
                 )
             }
+            reloadCharacters()
         } catch (e: CancellationException) {
             throw e
         } catch (e: GigaChatException) {
@@ -281,12 +543,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun reloadCharacters() {
+        val characters = withContext(Dispatchers.IO) { db.getCharacters() }
+        _uiState.update { it.copy(characters = characters) }
+    }
+
     private fun ensureGreeting(characterId: Long): List<ChatMessage> {
         val existing = db.getMessages(characterId)
         if (existing.isNotEmpty()) return existing
 
         val character = db.getCharacter(characterId) ?: return emptyList()
-        db.insertMessage(characterId, ROLE_ASSISTANT, character.greeting)
+        if (character.greeting.isNotBlank()) {
+            db.insertMessage(characterId, ROLE_ASSISTANT, character.greeting)
+        }
         return db.getMessages(characterId)
     }
 
@@ -297,6 +566,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        private const val PREFS_NAME = "vlife_prefs"
+        private const val KEY_SELECTED_MODEL = "selected_model"
         private const val GENERIC_ERROR = "Не удалось получить ответ. Повторите попытку."
     }
 }

@@ -1,78 +1,131 @@
 package com.vlife.app.ui.screens
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.vlife.app.R
+import com.vlife.app.data.AI_BADGE
 import com.vlife.app.data.Character
 import com.vlife.app.data.ChatError
 import com.vlife.app.data.ChatMessage
 import com.vlife.app.ui.components.CharacterAvatar
+import com.vlife.app.ui.components.ChatsDrawerContent
+import com.vlife.app.ui.components.ModelPickerDialog
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
     character: Character,
+    characters: List<Character>,
     messages: List<ChatMessage>,
     isLoading: Boolean,
     isSending: Boolean,
     error: ChatError?,
+    selectedModel: String?,
+    availableModels: List<String>,
+    modelsLoading: Boolean,
+    modelsError: String?,
     onSend: (String) -> Unit,
     onRetry: () -> Unit,
-    onBack: () -> Unit,
+    onRegenerate: () -> Unit,
+    onNewChat: () -> Unit,
+    onSelectCharacter: (Character) -> Unit,
+    onSelectModel: (String?) -> Unit,
+    onRefreshModels: () -> Unit,
+    onOpenLorebook: () -> Unit,
     onEdit: () -> Unit,
     onOpenSettings: () -> Unit,
+    onBack: () -> Unit,
+    onCreateCharacter: () -> Unit,
 ) {
     var draft by rememberSaveable(character.id) { mutableStateOf("") }
+    var panelOpen by rememberSaveable(character.id) { mutableStateOf(false) }
+    var showModelPicker by rememberSaveable { mutableStateOf(false) }
+    val feedback = remember { mutableStateMapOf<Long, Int>() }
     val listState = rememberLazyListState()
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     val extraItems = (if (isSending) 1 else 0) + (if (error != null) 1 else 0)
     val totalItems = messages.size + extraItems
@@ -83,6 +136,11 @@ fun ChatScreen(
         }
     }
 
+    BackHandler(enabled = panelOpen) { panelOpen = false }
+    BackHandler(enabled = !panelOpen && drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+
     val sendDraft = {
         val text = draft.trim()
         if (text.isNotEmpty() && !isSending) {
@@ -91,149 +149,445 @@ fun ChatScreen(
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Назад",
-                        )
-                    }
-                },
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CharacterAvatar(
-                            emoji = character.avatar,
-                            seed = character.id,
-                            size = 38.dp,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = character.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (isSending) "печатает…" else "Гигачат",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    if (!character.isBuiltin) {
-                        IconButton(onClick = onEdit) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Изменить персонажа",
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-            )
+    if (showModelPicker) {
+        ModelPickerDialog(
+            availableModels = availableModels,
+            selectedModel = selectedModel,
+            loading = modelsLoading,
+            error = modelsError,
+            onSelect = { model ->
+                onSelectModel(model)
+                showModelPicker = false
+            },
+            onRefresh = onRefreshModels,
+            onDismiss = { showModelPicker = false },
+        )
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = drawerState.isOpen,
+        drawerContent = {
+            ModalDrawerSheet(
+                drawerContainerColor = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.width(310.dp),
+            ) {
+                ChatsDrawerContent(
+                    characters = characters,
+                    activeCharacterId = character.id,
+                    selectedModel = selectedModel,
+                    onSelectCharacter = { selected ->
+                        scope.launch { drawerState.close() }
+                        if (selected.id != character.id) onSelectCharacter(selected)
+                    },
+                    onCreate = {
+                        scope.launch { drawerState.close() }
+                        onCreateCharacter()
+                    },
+                    onHome = {
+                        scope.launch { drawerState.close() }
+                        onBack()
+                    },
+                    onOpenSettings = {
+                        scope.launch { drawerState.close() }
+                        onOpenSettings()
+                    },
+                    onOpenModelPicker = {
+                        scope.launch { drawerState.close() }
+                        onRefreshModels()
+                        showModelPicker = true
+                    },
+                )
+            }
         },
-        bottomBar = {
-            ChatInputBar(
-                draft = draft,
-                onDraftChange = { draft = it },
-                isSending = isSending,
-                onSend = sendDraft,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .imePadding(),
-            )
-        },
-    ) { innerPadding ->
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .background(MaterialTheme.colorScheme.background),
         ) {
-            if (isLoading && messages.isEmpty()) {
-                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding(),
+            ) {
+                ChatTopBar(
+                    character = character,
+                    onMenu = { scope.launch { drawerState.open() } },
+                    onOpenPanel = { panelOpen = true },
+                )
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
                 ) {
-                    items(messages, key = { it.id }) { message ->
-                        MessageBubble(message)
-                    }
-                    if (isSending) {
-                        item(key = "typing_indicator") {
-                            TypingIndicator()
-                        }
-                    }
-                    if (error != null) {
-                        item(key = "chat_error") {
-                            ChatErrorCard(
-                                error = error,
-                                onRetry = onRetry,
-                                onOpenSettings = onOpenSettings,
-                            )
+                    if (isLoading && messages.isEmpty()) {
+                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    } else {
+                        val lastAssistantId = messages.lastOrNull { !it.isUser }?.id
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            items(messages, key = { it.id }) { message ->
+                                if (message.isUser) {
+                                    UserMessage(message)
+                                } else {
+                                    CharacterMessage(
+                                        message = message,
+                                        character = character,
+                                        showActions = message.id == lastAssistantId && !isSending && message.id == messages.lastOrNull()?.id,
+                                        feedback = feedback[message.id],
+                                        onFeedback = { value ->
+                                            feedback[message.id] = if (feedback[message.id] == value) 0 else value
+                                        },
+                                        onRegenerate = onRegenerate,
+                                    )
+                                }
+                            }
+                            if (isSending) {
+                                item(key = "typing_indicator") {
+                                    TypingIndicator(character)
+                                }
+                            }
+                            if (error != null) {
+                                item(key = "chat_error") {
+                                    ChatErrorCard(
+                                        error = error,
+                                        onRetry = onRetry,
+                                        onOpenSettings = onOpenSettings,
+                                    )
+                                }
+                            }
+                            item(key = "bottom_space") { Spacer(Modifier.height(4.dp)) }
                         }
                     }
                 }
+
+                ChatInputBar(
+                    draft = draft,
+                    onDraftChange = { draft = it },
+                    isSending = isSending,
+                    onSend = sendDraft,
+                    onVoice = { Toast.makeText(context, "Голосовые сообщения пока недоступны", Toast.LENGTH_SHORT).show() },
+                    onImage = { Toast.makeText(context, "Отправка картинок пока недоступна", Toast.LENGTH_SHORT).show() },
+                    modifier = Modifier.navigationBarsPadding(),
+                )
+            }
+
+            // Боковая панель персонажа справа.
+            if (panelOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { panelOpen = false },
+                )
+            }
+            AnimatedVisibility(
+                visible = panelOpen,
+                enter = slideInHorizontally { it },
+                exit = slideOutHorizontally { it },
+                modifier = Modifier.align(Alignment.CenterEnd),
+            ) {
+                CharacterPanel(
+                    character = character,
+                    selectedModel = selectedModel,
+                    onNewChat = {
+                        panelOpen = false
+                        onNewChat()
+                    },
+                    onHistory = {
+                        panelOpen = false
+                        scope.launch { drawerState.open() }
+                    },
+                    onLorebook = {
+                        panelOpen = false
+                        onOpenLorebook()
+                    },
+                    onCustomize = {
+                        panelOpen = false
+                        onEdit()
+                    },
+                    onOpenModel = {
+                        onRefreshModels()
+                        showModelPicker = true
+                    },
+                    onClose = { panelOpen = false },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage) {
-    val isUser = message.isUser
-    val bubbleShape = RoundedCornerShape(
-        topStart = 20.dp,
-        topEnd = 20.dp,
-        bottomStart = if (isUser) 20.dp else 6.dp,
-        bottomEnd = if (isUser) 6.dp else 20.dp,
-    )
-
-    Box(modifier = Modifier.fillMaxWidth()) {
-        Surface(
-            color = if (isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-            contentColor = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-            shape = bubbleShape,
+private fun ChatTopBar(
+    character: Character,
+    onMenu: () -> Unit,
+    onOpenPanel: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        Row(
             modifier = Modifier
-                .fillMaxWidth(0.84f)
-                .wrapContentWidth(if (isUser) Alignment.End else Alignment.Start)
-                .align(if (isUser) Alignment.CenterEnd else Alignment.CenterStart),
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onMenu) {
+                Icon(Icons.Default.Menu, contentDescription = "Меню", tint = MaterialTheme.colorScheme.onSurface)
+            }
+            CharacterAvatar(emoji = character.avatar, seed = character.id, size = 40.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = character.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "Автор: @${character.author.removePrefix("@")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onOpenPanel) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_more_horiz),
+                    contentDescription = "О персонаже",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+    }
+}
+
+@Composable
+private fun UserMessage(message: ChatMessage) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.End,
+    ) {
+        Text(
+            text = "Вы",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(end = 6.dp, bottom = 5.dp),
+        )
+        Surface(
+            color = Color(0xFF2B2B31),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
+            modifier = Modifier.widthIn(max = 300.dp),
         ) {
             Text(
                 text = message.content,
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                lineHeight = 21.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
             )
         }
     }
 }
 
 @Composable
-private fun TypingIndicator() {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Start,
-    ) {
+private fun CharacterMessage(
+    message: ChatMessage,
+    character: Character,
+    showActions: Boolean,
+    feedback: Int?,
+    onFeedback: (Int) -> Unit,
+    onRegenerate: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(bottom = 6.dp),
+        ) {
+            Text(
+                text = character.name,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                shape = RoundedCornerShape(50),
+            ) {
+                Text(
+                    text = AI_BADGE,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
         Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant,
+            color = Color(0xFF1A1A1E),
             contentColor = MaterialTheme.colorScheme.onSurface,
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = italicNarration(message.content),
+                style = MaterialTheme.typography.bodyMedium,
+                lineHeight = 22.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            )
+        }
+        if (showActions) {
+            Row(
+                modifier = Modifier.padding(top = 6.dp, start = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onRegenerate, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Default.Refresh,
+                        contentDescription = "Написать другой вариант",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                IconButton(onClick = { onFeedback(1) }, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Default.ThumbUp,
+                        contentDescription = "Нравится",
+                        tint = if (feedback == 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                IconButton(onClick = { onFeedback(-1) }, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Default.ThumbUp,
+                        contentDescription = "Не нравится",
+                        tint = if (feedback == -1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(19.dp)
+                            .rotate(180f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Оформляет ответ персонажа как в Character.AI: речь в кавычках — прямым текстом,
+ * описание действий и мыслей вне кавычек — курсивом.
+ */
+fun italicNarration(text: String): AnnotatedString {
+    val hasQuotes = text.any { it == '"' || it == '«' || it == '“' || it == '*' }
+    if (!hasQuotes) return AnnotatedString(text)
+    return buildItalicNarration(text)
+}
+
+private fun buildItalicNarration(text: String): AnnotatedString = buildAnnotatedString {
+    val italic = SpanStyle(fontStyle = FontStyle.Italic)
+    var inQuote = false
+    var quoteClose = '"'
+    var inAsterisk = false
+    val buffer = StringBuilder()
+    var bufferItalic = false
+
+    fun flush() {
+        if (buffer.isEmpty()) return
+        val part = buffer.toString()
+        buffer.setLength(0)
+        if (bufferItalic) {
+            withStyle(italic) { append(part) }
+        } else {
+            append(part)
+        }
+    }
+
+    for (ch in text) {
+        val outsideQuote = !inQuote && !inAsterisk
+        if (outsideQuote != bufferItalic) {
+            flush()
+            bufferItalic = outsideQuote
+        }
+        when {
+            !inAsterisk && !inQuote && (ch == '"' || ch == '«' || ch == '“') -> {
+                inQuote = true
+                quoteClose = when (ch) {
+                    '«' -> '»'
+                    '“' -> '”'
+                    else -> '"'
+                }
+                buffer.append(ch)
+            }
+            inQuote && ch == quoteClose -> {
+                inQuote = false
+                buffer.append(ch)
+            }
+            !inQuote && ch == '*' -> {
+                inAsterisk = !inAsterisk
+            }
+            else -> buffer.append(ch)
+        }
+    }
+    flush()
+}
+
+@Composable
+private fun TypingIndicator(character: Character) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(bottom = 6.dp),
+        ) {
+            Text(
+                text = character.name,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                shape = RoundedCornerShape(50),
+            ) {
+                Text(
+                    text = AI_BADGE,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+        }
+        Surface(
+            color = Color(0xFF1A1A1E),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CircularProgressIndicator(
@@ -241,7 +595,7 @@ private fun TypingIndicator() {
                     strokeWidth = 2.dp,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(10.dp))
                 Text(
                     text = "Печатает…",
                     style = MaterialTheme.typography.bodyMedium,
@@ -309,51 +663,292 @@ private fun ChatInputBar(
     onDraftChange: (String) -> Unit,
     isSending: Boolean,
     onSend: () -> Unit,
+    onVoice: () -> Unit,
+    onImage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
-        shadowElevation = 8.dp,
-        modifier = modifier.fillMaxWidth(),
+    val canSend = draft.isNotBlank() && !isSending
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.Bottom,
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedTextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Напишите сообщение…") },
-                maxLines = 5,
-                shape = RoundedCornerShape(24.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onSend() }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                    cursorColor = MaterialTheme.colorScheme.primary,
-                    focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                ),
-            )
-            Spacer(Modifier.width(8.dp))
-            FilledIconButton(
-                onClick = onSend,
-                enabled = draft.isNotBlank() && !isSending,
-                shape = CircleShape,
-                modifier = Modifier.size(52.dp),
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = Color(0xFF1C1C20),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(54.dp),
             ) {
+                Row(
+                    modifier = Modifier.padding(start = 18.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (draft.isEmpty()) {
+                            Text(
+                                text = "Сообщение…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = onDraftChange,
+                            singleLine = false,
+                            maxLines = 4,
+                            textStyle = TextStyle(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 15.sp,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { onSend() }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Surface(
+                        onClick = onSend,
+                        enabled = canSend,
+                        shape = CircleShape,
+                        color = if (canSend) Color.White else Color(0xFF3A3A40),
+                        contentColor = if (canSend) Color.Black else Color(0xFF8A8A92),
+                        modifier = Modifier.size(42.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Отправить",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            CircleActionButton(contentDescription = "Голос", onClick = onVoice) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Send,
-                    contentDescription = "Отправить",
+                    painter = painterResource(R.drawable.ic_mic),
+                    contentDescription = null,
+                    modifier = Modifier.size(21.dp),
+                    tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
+            Spacer(Modifier.width(6.dp))
+            CircleActionButton(contentDescription = "Картинка", onClick = onImage) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_image),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+        Text(
+            text = "Это ИИ, а не реальный человек. Воспринимайте всё, что он говорит, как вымысел.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
+                .alpha(0.85f),
+        )
+    }
+}
+
+@Composable
+private fun CircleActionButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = Color(0xFF1C1C20),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.size(46.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun CharacterPanel(
+    character: Character,
+    selectedModel: String?,
+    onNewChat: () -> Unit,
+    onHistory: () -> Unit,
+    onLorebook: () -> Unit,
+    onCustomize: () -> Unit,
+    onOpenModel: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 26.dp, bottomStart = 26.dp),
+        modifier = Modifier
+            .fillMaxHeight()
+            .width(305.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp),
+        ) {
+            Spacer(Modifier.height(18.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CharacterAvatar(emoji = character.avatar, seed = character.id, size = 68.dp)
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = character.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Автор: @${character.author.removePrefix("@")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "${character.messageCount} сообщений в чате",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PanelIconButton(Icons.Default.ThumbUp, "Нравится") {}
+                Spacer(Modifier.width(6.dp))
+                PanelIconButton(Icons.Default.MoreVert, "Ещё") { onClose() }
+            }
+
+            if (character.slogan.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = character.slogan,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                )
+            }
+            if (character.description.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = character.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Surface(
+                onClick = onNewChat,
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Новый чат", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            PanelRow(icon = R.drawable.ic_chat, title = "История", value = null, onClick = onHistory)
+            PanelRow(icon = R.drawable.ic_notebook, title = "Lorebook", value = null, onClick = onLorebook)
+            PanelRow(icon = R.drawable.ic_tune, title = "Модель", value = modelLabel(selectedModel), onClick = onOpenModel)
+            if (!character.isBuiltin) {
+                PanelRow(icon = R.drawable.ic_edit, title = "Настроить", value = null, onClick = onCustomize)
+            }
+        }
+    }
+}
+
+private fun modelLabel(selectedModel: String?): String = selectedModel ?: "Авто"
+
+@Composable
+private fun PanelIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.size(40.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = description, modifier = Modifier.size(19.dp))
+        }
+    }
+}
+
+@Composable
+private fun PanelRow(
+    icon: Int,
+    title: String,
+    value: String?,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(21.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        if (value != null) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 8.dp),
+            )
         }
     }
 }

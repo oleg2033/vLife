@@ -71,6 +71,7 @@ class GigaChatClient(context: Context) {
         apiKey: String,
         systemPrompt: String,
         history: List<ChatMessage>,
+        model: String? = null,
     ): String = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
         if (key.isEmpty()) {
@@ -81,11 +82,12 @@ class GigaChatClient(context: Context) {
         }
 
         val requestMessages = buildRequestMessages(systemPrompt, history)
+        val requestedModel = model?.trim()?.takeIf { it.isNotEmpty() }
         var token = getAccessToken(key, forceRefresh = false)
-        var model = resolveModel(token)
+        var chosenModel = requestedModel ?: resolveModel(token)
 
         var response = try {
-            executeChat(token, model, requestMessages)
+            executeChat(token, chosenModel, requestMessages)
         } catch (e: IOException) {
             throw mapNetworkError(e)
         }
@@ -95,9 +97,9 @@ class GigaChatClient(context: Context) {
             response.close()
             invalidateToken()
             token = getAccessToken(key, forceRefresh = true)
-            model = resolveModel(token)
+            chosenModel = requestedModel ?: resolveModel(token)
             response = try {
-                executeChat(token, model, requestMessages)
+                executeChat(token, chosenModel, requestMessages)
             } catch (e: IOException) {
                 throw mapNetworkError(e)
             }
@@ -109,6 +111,50 @@ class GigaChatClient(context: Context) {
             }
             val body = result.body?.string().orEmpty()
             return@withContext parseChatResponse(body)
+        }
+    }
+
+    /**
+     * Возвращает список доступных чат-моделей из GET /v1/models.
+     * Модели для эмбеддингов в список не попадают.
+     */
+    suspend fun fetchModels(apiKey: String): List<String> = withContext(Dispatchers.IO) {
+        val key = apiKey.trim()
+        if (key.isEmpty()) {
+            throw GigaChatException(
+                "Ключ API не указан. Откройте настройки и сохраните ключ.",
+                needsApiKey = true,
+            )
+        }
+        val token = getAccessToken(key, forceRefresh = false)
+        val request = Request.Builder()
+            .url(MODELS_URL)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        val response = try {
+            httpClient.newCall(request).execute()
+        } catch (e: IOException) {
+            throw mapNetworkError(e)
+        }
+        response.use { result ->
+            if (result.code == 401) {
+                invalidateToken()
+                throw GigaChatException(
+                    "Доступ к Гигачат не подтверждён. Проверьте ключ API в настройках.",
+                    needsApiKey = true,
+                )
+            }
+            if (!result.isSuccessful) {
+                throw GigaChatException(mapChatHttpError(result.code))
+            }
+            val rawBody = result.body?.string().orEmpty()
+            val ids = parseModelIds(rawBody)
+            if (ids.isEmpty()) {
+                throw GigaChatException("Гигачат не вернул список моделей. Повторите попытку позже.")
+            }
+            return@withContext ids
         }
     }
 
@@ -207,18 +253,20 @@ class GigaChatClient(context: Context) {
         return chosen
     }
 
+    private fun parseModelIds(rawBody: String): List<String> = try {
+        val data = JSONObject(rawBody).optJSONArray("data") ?: return emptyList()
+        (0 until data.length()).mapNotNull { index ->
+            data.optJSONObject(index)?.optString("id")?.takeIf { it.isNotBlank() }
+        }.filter { !it.contains("embedding", ignoreCase = true) }.distinct()
+    } catch (_: JSONException) {
+        emptyList()
+    }
+
     private fun pickModel(rawBody: String): String? {
-        val ids = try {
-            val data = JSONObject(rawBody).optJSONArray("data") ?: return null
-            (0 until data.length()).mapNotNull { index ->
-                data.optJSONObject(index)?.optString("id")?.takeIf { it.isNotBlank() }
-            }
-        } catch (_: JSONException) {
-            return null
-        }
+        val ids = parseModelIds(rawBody)
         if (ids.isEmpty()) return null
         PREFERRED_MODELS.firstOrNull { it in ids }?.let { return it }
-        return ids.firstOrNull { !it.contains("embedding", ignoreCase = true) }
+        return ids.firstOrNull()
     }
 
     private fun executeChat(token: String, model: String, messages: JSONArray): Response {
@@ -286,7 +334,7 @@ class GigaChatClient(context: Context) {
         400 -> "Гигачат отклонил запрос. Проверьте ключ API и попробуйте ещё раз."
         401 -> "Доступ к Гигачат не подтверждён. Проверьте ключ API в настройках."
         403 -> "Доступ к Гигачат запрещён. Проверьте, что ключ API активен и у тарифа есть доступ."
-        404 -> "Гигачат не нашёл запрошенную модель. Обновите приложение или проверьте ключ API."
+        404 -> "Гигачат не нашёл выбранную модель. Выберите другую модель в меню «…» в чате."
         413 -> "Сообщение слишком длинное. Сократите текст и повторите."
         429 -> "Слишком много запросов к Гигачат. Подождите немного и повторите."
         in 500..599 -> "Сервис Гигачат временно недоступен. Повторите попытку позже."

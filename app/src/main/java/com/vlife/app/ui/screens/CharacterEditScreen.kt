@@ -1,5 +1,8 @@
 package com.vlife.app.ui.screens
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -21,66 +25,178 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vlife.app.R
+import com.vlife.app.data.BUILT_IN_AUTHOR
 import com.vlife.app.data.Character
+import com.vlife.app.data.CharacterJson
+import com.vlife.app.data.LorebookEntryDraft
 import com.vlife.app.ui.components.CharacterAvatar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-private val EmojiChoices = listOf("✨", "🧙", "🕵️", "🐱", "🤖", "🦊", "🚀", "📚", "🎭", "🧚", "🐉", "🌙")
+private val EmojiChoices = listOf(
+    "✨", "🧙", "🕵️", "🐱", "🤖", "🦊", "🚀", "📚",
+    "🎭", "🧚", "🐉", "🌙", "👦", "👧", "🧑", "🌸",
+    "⚽", "🎸", "🐺", "🦋",
+)
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CharacterEditScreen(
     character: Character?,
+    lorebookCount: Int,
     onBack: () -> Unit,
-    onSave: (name: String, description: String, greeting: String, avatar: String, onResult: (Boolean) -> Unit) -> Unit,
+    onOpenLorebook: (() -> Unit)?,
+    onSave: (
+        name: String,
+        slogan: String,
+        description: String,
+        greeting: String,
+        avatar: String,
+        author: String,
+        importedLorebook: List<LorebookEntryDraft>?,
+        onResult: (Boolean) -> Unit,
+    ) -> Unit,
     onDelete: (onResult: (Boolean) -> Unit) -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var name by rememberSaveable(character?.id) { mutableStateOf(character?.name.orEmpty()) }
+    var slogan by rememberSaveable(character?.id) { mutableStateOf(character?.slogan.orEmpty()) }
     var description by rememberSaveable(character?.id) { mutableStateOf(character?.description.orEmpty()) }
     var greeting by rememberSaveable(character?.id) { mutableStateOf(character?.greeting.orEmpty()) }
     var avatar by rememberSaveable(character?.id) { mutableStateOf(character?.avatar ?: "✨") }
+    var author by rememberSaveable(character?.id) {
+        mutableStateOf(character?.author?.removePrefix("@") ?: BUILT_IN_AUTHOR)
+    }
 
+    var importedLorebook by remember(character?.id) { mutableStateOf<List<LorebookEntryDraft>?>(null) }
+    var importedCount by remember(character?.id) { mutableStateOf(0) }
+    var showEmojiPicker by rememberSaveable(character?.id) { mutableStateOf(false) }
+    var saving by rememberSaveable(character?.id) { mutableStateOf(false) }
+    var showDeleteDialog by rememberSaveable(character?.id) { mutableStateOf(false) }
+    var formError by rememberSaveable(character?.id) { mutableStateOf<String?>(null) }
     var nameError by rememberSaveable(character?.id) { mutableStateOf(false) }
     var descriptionError by rememberSaveable(character?.id) { mutableStateOf(false) }
     var greetingError by rememberSaveable(character?.id) { mutableStateOf(false) }
-    var formError by rememberSaveable(character?.id) { mutableStateOf<String?>(null) }
-    var saving by rememberSaveable(character?.id) { mutableStateOf(false) }
-    var showDeleteDialog by rememberSaveable(character?.id) { mutableStateOf(false) }
 
     val isEditing = character != null
+
+    val jsonPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val raw = runCatching {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                }
+            }.getOrDefault("")
+            if (raw.isBlank()) {
+                Toast.makeText(context, "Не удалось прочитать файл", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            CharacterJson.parseCharacter(raw)
+                .onSuccess { imported ->
+                    name = imported.name
+                    slogan = imported.slogan
+                    description = imported.description
+                    greeting = imported.greeting
+                    avatar = imported.avatar
+                    author = imported.author.removePrefix("@")
+                    importedLorebook = imported.lorebook
+                    importedCount = imported.lorebook.size
+                    nameError = false
+                    descriptionError = false
+                    greetingError = false
+                    formError = null
+                    Toast.makeText(
+                        context,
+                        if (imported.lorebook.isEmpty()) {
+                            "Персонаж загружен из JSON"
+                        } else {
+                            "Персонаж загружен. Записей Lorebook: ${imported.lorebook.size}"
+                        },
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                .onFailure { error ->
+                    Toast.makeText(
+                        context,
+                        error.message ?: "Не удалось разобрать JSON-файл",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+        }
+    }
+
+    val submit: () -> Unit = {
+        val trimmedName = name.trim()
+        val trimmedDescription = description.trim()
+        val trimmedGreeting = greeting.trim()
+        nameError = trimmedName.isEmpty()
+        descriptionError = trimmedDescription.isEmpty()
+        greetingError = trimmedGreeting.isEmpty()
+        formError = null
+
+        if (!nameError && !descriptionError && !greetingError && !saving) {
+            saving = true
+            onSave(
+                trimmedName,
+                slogan.trim(),
+                trimmedDescription,
+                trimmedGreeting,
+                avatar,
+                author.trim().trimStart('@').filterNot { it.isWhitespace() },
+                importedLorebook,
+            ) { ok ->
+                saving = false
+                if (!ok) {
+                    formError = if (isEditing) {
+                        "Не удалось сохранить персонажа. Проверьте, что он ваш, и повторите попытку."
+                    } else {
+                        "Не удалось сохранить персонажа. Повторите попытку."
+                    }
+                }
+            }
+        }
+    }
 
     if (showDeleteDialog && character != null) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Удалить персонажа?") },
             text = {
                 Text(
-                    "Персонаж «${character.name}» и вся история диалога с ним будут удалены с устройства. " +
+                    "Персонаж «${character.name}», его Lorebook и вся история диалога будут удалены с устройства. " +
                         "Восстановить их не получится."
                 )
             },
@@ -106,153 +222,227 @@ fun CharacterEditScreen(
         )
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Назад",
-                        )
-                    }
-                },
-                title = {
-                    Text(
-                        text = if (isEditing) "Изменить персонажа" else "Новый персонаж",
-                        maxLines = 1,
-                    )
-                },
-                actions = {
-                    if (character != null) {
-                        IconButton(onClick = { showDeleteDialog = true }) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = "Удалить персонажа",
-                                tint = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .imePadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+            }
+            Text(
+                text = if (isEditing) "Редактировать" else "Новый персонаж",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-        },
-    ) { innerPadding ->
+            TextButton(onClick = { submit() }, enabled = !saving) {
+                if (saving) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Text(
+                        text = "Сохранить",
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.height(8.dp))
+            Box(contentAlignment = Alignment.BottomCenter) {
                 CharacterAvatar(
                     emoji = avatar,
-                    seed = character?.id ?: 0L,
-                    size = 64.dp,
+                    seed = character?.id ?: 1L,
+                    size = 112.dp,
+                    shape = RoundedCornerShape(26.dp),
                 )
-                Spacer(Modifier.width(14.dp))
-                Column {
-                    Text(
-                        text = "Аватар",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "Выберите эмодзи для персонажа",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Surface(
+                    onClick = { showEmojiPicker = !showEmojiPicker },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    contentColor = MaterialTheme.colorScheme.background,
+                    modifier = Modifier
+                        .padding(bottom = 0.dp)
+                        .size(38.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Edit, contentDescription = "Выбрать аватар", modifier = Modifier.size(19.dp))
+                    }
                 }
             }
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(EmojiChoices) { emoji ->
-                    EmojiOption(
-                        emoji = emoji,
-                        selected = emoji == avatar,
-                        onClick = { avatar = emoji },
-                    )
+            if (showEmojiPicker) {
+                Spacer(Modifier.height(14.dp))
+                val choices = remember(avatar) {
+                    if (avatar.isNotBlank() && avatar !in EmojiChoices) listOf(avatar) + EmojiChoices else EmojiChoices
+                }
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(choices) { emoji ->
+                        EmojiOption(
+                            emoji = emoji,
+                            selected = emoji == avatar,
+                            onClick = { avatar = emoji },
+                        )
+                    }
                 }
             }
 
-            OutlinedTextField(
+            Spacer(Modifier.height(18.dp))
+
+            LabeledField(
+                label = "Имя персонажа",
                 value = name,
                 onValueChange = {
-                    name = it.take(40)
+                    name = it.take(MAX_NAME)
                     if (nameError && it.isNotBlank()) nameError = false
                     formError = null
                 },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Имя") },
-                placeholder = { Text("Например, Шерлок") },
+                maxLength = MAX_NAME,
+                placeholder = "Например, Санька",
                 singleLine = true,
                 isError = nameError,
-                supportingText = if (nameError) {
-                    { Text("Введите имя персонажа.") }
-                } else {
-                    null
-                },
-                shape = RoundedCornerShape(18.dp),
+                errorText = if (nameError) "Введите имя персонажа." else null,
             )
 
-            OutlinedTextField(
+            LabeledField(
+                label = "Слоган",
+                value = slogan,
+                onValueChange = { slogan = it.take(MAX_SLOGAN) },
+                maxLength = MAX_SLOGAN,
+                placeholder = "Короткое описание в одну строку",
+                singleLine = true,
+            )
+
+            LabeledField(
+                label = "Описание",
                 value = description,
                 onValueChange = {
-                    description = it
+                    description = it.take(MAX_DESCRIPTION)
                     if (descriptionError && it.isNotBlank()) descriptionError = false
                     formError = null
                 },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Описание характера") },
-                placeholder = { Text("Например: Ты — внимательный сыщик, говоришь кратко и любишь загадки…") },
-                minLines = 4,
-                maxLines = 8,
+                maxLength = MAX_DESCRIPTION,
+                placeholder = "Характер, привычки, речь персонажа…",
+                minLines = 5,
                 isError = descriptionError,
-                supportingText = {
-                    Text(
-                        if (descriptionError) {
-                            "Опишите характер персонажа."
-                        } else {
-                            "Передаётся Гигачат как системная инструкция в каждом запросе."
-                        }
-                    )
-                },
-                shape = RoundedCornerShape(18.dp),
+                errorText = if (descriptionError) "Опишите характер персонажа." else null,
             )
 
-            OutlinedTextField(
+            LabeledField(
+                label = "Приветствие",
                 value = greeting,
                 onValueChange = {
-                    greeting = it
+                    greeting = it.take(MAX_GREETING)
                     if (greetingError && it.isNotBlank()) greetingError = false
                     formError = null
                 },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Приветственное сообщение") },
-                placeholder = { Text("Здравствуйте! Чем могу помочь?") },
-                minLines = 3,
-                maxLines = 6,
+                maxLength = MAX_GREETING,
+                placeholder = "Привет! Познакомимся?",
+                minLines = 4,
                 isError = greetingError,
-                supportingText = {
-                    Text(
-                        if (greetingError) {
-                            "Введите приветственное сообщение."
-                        } else {
-                            "Появится в чате при создании персонажа."
-                        }
-                    )
-                },
-                shape = RoundedCornerShape(18.dp),
+                errorText = if (greetingError) "Введите приветственное сообщение." else null,
             )
 
+            OutlinedTextField(
+                value = author,
+                onValueChange = { author = it.take(30) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Автор (ник)") },
+                placeholder = { Text(BUILT_IN_AUTHOR) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+            )
+            Spacer(Modifier.height(10.dp))
+
+            Surface(
+                onClick = { jsonPicker.launch(arrayOf("*/*")) },
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_notebook),
+                        contentDescription = null,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Импорт персонажа из JSON", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                }
+            }
+            if (importedLorebook != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Из JSON загружено записей Lorebook: $importedCount. Они сохранятся вместе с персонажем.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (isEditing && onOpenLorebook != null) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    onClick = onOpenLorebook,
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_notebook),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "Lorebook",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "$lorebookCount записей",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
             if (formError != null) {
+                Spacer(Modifier.height(12.dp))
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.errorContainer,
@@ -267,50 +457,85 @@ fun CharacterEditScreen(
                 }
             }
 
-            Button(
-                onClick = {
-                    val trimmedName = name.trim()
-                    val trimmedDescription = description.trim()
-                    val trimmedGreeting = greeting.trim()
-
-                    nameError = trimmedName.isEmpty()
-                    descriptionError = trimmedDescription.isEmpty()
-                    greetingError = trimmedGreeting.isEmpty()
-                    formError = null
-
-                    if (!nameError && !descriptionError && !greetingError && !saving) {
-                        saving = true
-                        onSave(trimmedName, trimmedDescription, trimmedGreeting, avatar) { ok ->
-                            saving = false
-                            if (!ok) {
-                                formError = "Не удалось сохранить персонажа. Повторите попытку."
-                            }
-                        }
-                    }
-                },
-                enabled = !saving,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp),
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                if (saving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                } else {
+            if (isEditing) {
+                Spacer(Modifier.height(14.dp))
+                Surface(
+                    onClick = { showDeleteDialog = true },
+                    shape = RoundedCornerShape(50),
+                    color = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.error,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text(
-                        text = "Сохранить",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Удалить персонажа",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 13.dp),
                     )
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(20.dp))
         }
+    }
+}
+
+@Composable
+private fun LabeledField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    maxLength: Int,
+    placeholder: String,
+    singleLine: Boolean = false,
+    minLines: Int = 1,
+    isError: Boolean = false,
+    errorText: String? = null,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+        )
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)) },
+            singleLine = singleLine,
+            minLines = if (singleLine) 1 else minLines,
+            maxLines = if (singleLine) 1 else 10,
+            isError = isError,
+            shape = RoundedCornerShape(16.dp),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp, start = 4.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (errorText != null) {
+                Text(
+                    text = errorText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            Text(
+                text = "${value.length}/$maxLength",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
     }
 }
 
@@ -326,17 +551,20 @@ private fun EmojiOption(
         color = if (selected) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
         } else {
-            MaterialTheme.colorScheme.surfaceVariant
+            MaterialTheme.colorScheme.surfaceContainerHigh
         },
         border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-        modifier = Modifier.size(54.dp),
+        modifier = Modifier
+            .size(52.dp)
+            .clip(CircleShape),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = emoji,
-                fontSize = 24.sp,
-                color = Color.White,
-            )
+            Text(text = emoji, fontSize = 23.sp, color = Color.White)
         }
     }
 }
+
+private const val MAX_NAME = 40
+private const val MAX_SLOGAN = 100
+private const val MAX_DESCRIPTION = 2000
+private const val MAX_GREETING = 4096

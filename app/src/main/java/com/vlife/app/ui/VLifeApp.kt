@@ -1,5 +1,6 @@
 package com.vlife.app.ui
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,38 +13,53 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vlife.app.ui.screens.CharacterEditScreen
 import com.vlife.app.ui.screens.CharacterListScreen
 import com.vlife.app.ui.screens.ChatScreen
+import com.vlife.app.ui.screens.ChatsScreen
+import com.vlife.app.ui.screens.LorebookScreen
 import com.vlife.app.ui.screens.SettingsScreen
 
-private const val ROUTE_LIST = "list"
+private const val ROUTE_HOME = "home"
+private const val ROUTE_CHATS = "chats"
 private const val ROUTE_CHAT = "chat"
 private const val ROUTE_EDIT = "edit"
+private const val ROUTE_LOREBOOK = "lorebook"
 private const val ROUTE_SETTINGS = "settings"
 
 @Composable
 fun VLifeApp(viewModel: AppViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
-    var route by rememberSaveable { mutableStateOf(ROUTE_LIST) }
-    var backRoute by rememberSaveable { mutableStateOf(ROUTE_LIST) }
+    var route by rememberSaveable { mutableStateOf(ROUTE_HOME) }
+    var backRoute by rememberSaveable { mutableStateOf(ROUTE_HOME) }
     var selectedId by rememberSaveable { mutableStateOf(-1L) }
 
-    fun resetToList() {
-        route = ROUTE_LIST
-        backRoute = ROUTE_LIST
+    fun resetToHome() {
+        route = ROUTE_HOME
+        backRoute = ROUTE_HOME
         selectedId = -1L
     }
 
     fun goBack() {
-        if (backRoute == ROUTE_CHAT && selectedId != -1L) {
-            route = ROUTE_CHAT
-            backRoute = ROUTE_LIST
-        } else {
-            resetToList()
+        when {
+            backRoute == ROUTE_CHAT && selectedId != -1L -> {
+                route = ROUTE_CHAT
+                backRoute = ROUTE_HOME
+            }
+            backRoute == ROUTE_CHATS -> {
+                route = ROUTE_CHATS
+                backRoute = ROUTE_HOME
+            }
+            backRoute == ROUTE_EDIT && selectedId != -1L -> {
+                route = ROUTE_EDIT
+                backRoute = ROUTE_CHAT
+            }
+            else -> resetToHome()
         }
     }
 
@@ -52,29 +68,45 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
         route = to
     }
 
-    BackHandler(enabled = route != ROUTE_LIST) {
+    fun openCharacter(characterId: Long) {
+        selectedId = characterId
+        backRoute = ROUTE_HOME
+        route = ROUTE_CHAT
+    }
+
+    fun openNewCharacter() {
+        selectedId = -1L
+        backRoute = ROUTE_HOME
+        route = ROUTE_EDIT
+    }
+
+    BackHandler(enabled = route != ROUTE_HOME && route != ROUTE_CHATS) {
         goBack()
+    }
+    BackHandler(enabled = route == ROUTE_CHATS) {
+        resetToHome()
     }
 
     when (route) {
-        ROUTE_LIST -> CharacterListScreen(
+        ROUTE_HOME -> CharacterListScreen(
             characters = state.characters,
             loaded = state.loaded,
-            onOpenCharacter = { character ->
-                selectedId = character.id
-                backRoute = ROUTE_LIST
-                route = ROUTE_CHAT
-            },
-            onAddCharacter = {
-                selectedId = -1L
-                backRoute = ROUTE_LIST
-                route = ROUTE_EDIT
-            },
+            onOpenCharacter = { character -> openCharacter(character.id) },
+            onAddCharacter = { openNewCharacter() },
             onEditCharacter = { character ->
                 selectedId = character.id
-                backRoute = ROUTE_LIST
+                backRoute = ROUTE_HOME
                 route = ROUTE_EDIT
             },
+            onOpenSettings = { navigate(ROUTE_SETTINGS) },
+            onOpenChats = { navigate(ROUTE_CHATS) },
+        )
+
+        ROUTE_CHATS -> ChatsScreen(
+            characters = state.characters,
+            onOpenCharacter = { character -> openCharacter(character.id) },
+            onHome = { resetToHome() },
+            onCreate = { openNewCharacter() },
             onOpenSettings = { navigate(ROUTE_SETTINGS) },
         )
 
@@ -82,7 +114,7 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             val character = state.characters.firstOrNull { it.id == selectedId }
             if (character == null) {
                 LaunchedEffect(state.loaded) {
-                    if (state.loaded) resetToList()
+                    if (state.loaded) resetToHome()
                 }
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
@@ -94,15 +126,41 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                 val isActive = state.activeCharacterId == character.id
                 ChatScreen(
                     character = character,
+                    characters = state.characters,
                     messages = if (isActive) state.messages else emptyList(),
                     isLoading = !isActive || state.messagesLoading,
                     isSending = character.id in state.sendingIds,
                     error = state.errors[character.id],
+                    selectedModel = state.selectedModel,
+                    availableModels = state.availableModels,
+                    modelsLoading = state.modelsLoading,
+                    modelsError = state.modelsError,
                     onSend = { text -> viewModel.sendMessage(character.id, text) },
                     onRetry = { viewModel.retry(character.id) },
-                    onBack = { goBack() },
-                    onEdit = { navigate(ROUTE_EDIT) },
+                    onRegenerate = { viewModel.regenerate(character.id) },
+                    onNewChat = {
+                        viewModel.newChat(character.id) { ok ->
+                            Toast.makeText(
+                                context,
+                                if (ok) "Начат новый чат" else "Подождите, персонаж ещё отвечает",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                    onSelectCharacter = { selected -> openCharacter(selected.id) },
+                    onSelectModel = { model -> viewModel.selectModel(model) },
+                    onRefreshModels = { viewModel.refreshModels() },
+                    onOpenLorebook = {
+                        viewModel.loadLorebook(character.id)
+                        navigate(ROUTE_LOREBOOK)
+                    },
+                    onEdit = {
+                        selectedId = character.id
+                        navigate(ROUTE_EDIT)
+                    },
                     onOpenSettings = { navigate(ROUTE_SETTINGS) },
+                    onBack = { resetToHome() },
+                    onCreateCharacter = { openNewCharacter() },
                 )
             }
         }
@@ -111,25 +169,54 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             val editing = if (selectedId == -1L) null else state.characters.firstOrNull { it.id == selectedId }
             if (selectedId != -1L && editing == null) {
                 LaunchedEffect(state.loaded) {
-                    if (state.loaded) resetToList()
+                    if (state.loaded) resetToHome()
                 }
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
             } else {
+                LaunchedEffect(editing?.id) {
+                    if (editing != null) viewModel.loadLorebook(editing.id)
+                }
+                val lorebookCount = if (editing != null && state.lorebookCharacterId == editing.id) {
+                    state.lorebook.size
+                } else {
+                    0
+                }
                 CharacterEditScreen(
                     character = editing,
+                    lorebookCount = lorebookCount,
                     onBack = { goBack() },
-                    onSave = { name, description, greeting, avatar, onResult ->
+                    onOpenLorebook = if (editing != null) {
+                        {
+                            viewModel.loadLorebook(editing.id)
+                            backRoute = ROUTE_EDIT
+                            route = ROUTE_LOREBOOK
+                        }
+                    } else {
+                        null
+                    },
+                    onSave = { name, slogan, description, greeting, avatar, author, importedLorebook, onResult ->
                         viewModel.saveCharacter(
                             id = editing?.id,
                             name = name,
+                            slogan = slogan,
                             description = description,
                             greeting = greeting,
                             avatar = avatar,
+                            author = author,
+                            lorebook = importedLorebook,
                         ) { success ->
                             onResult(success)
-                            if (success) goBack()
+                            if (success) {
+                                if (editing != null) {
+                                    backRoute = ROUTE_HOME
+                                    route = ROUTE_CHAT
+                                } else {
+                                    backRoute = ROUTE_HOME
+                                    route = ROUTE_HOME
+                                }
+                            }
                         }
                     },
                     onDelete = { onResult ->
@@ -139,7 +226,7 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                         } else {
                             viewModel.deleteCharacter(id) { success ->
                                 onResult(success)
-                                if (success) resetToList()
+                                if (success) resetToHome()
                             }
                         }
                     },
@@ -147,12 +234,51 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             }
         }
 
+        ROUTE_LOREBOOK -> {
+            val character = state.characters.firstOrNull { it.id == selectedId }
+            if (character == null) {
+                LaunchedEffect(state.loaded) {
+                    if (state.loaded) resetToHome()
+                }
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                LaunchedEffect(character.id) {
+                    viewModel.loadLorebook(character.id)
+                }
+                val entries = if (state.lorebookCharacterId == character.id) state.lorebook else emptyList()
+                LorebookScreen(
+                    character = character,
+                    entries = entries,
+                    onBack = { goBack() },
+                    onSaveEntry = { entryId, title, keys, content, onResult ->
+                        viewModel.saveLorebookEntry(character.id, entryId, title, keys, content) { ok ->
+                            onResult(ok)
+                        }
+                    },
+                    onDeleteEntry = { entryId, onResult ->
+                        viewModel.deleteLorebookEntry(character.id, entryId) { ok -> onResult(ok) }
+                    },
+                    onImportEntries = { drafts, onResult ->
+                        viewModel.importLorebook(character.id, drafts) { count -> onResult(count) }
+                    },
+                )
+            }
+        }
+
         ROUTE_SETTINGS -> SettingsScreen(
             hasApiKey = state.hasApiKey,
+            selectedModel = state.selectedModel,
+            availableModels = state.availableModels,
+            modelsLoading = state.modelsLoading,
+            modelsError = state.modelsError,
             onBack = { goBack() },
             onSaveKey = { key, onResult ->
                 viewModel.saveApiKey(key) { success -> onResult(success) }
             },
+            onSelectModel = { model -> viewModel.selectModel(model) },
+            onRefreshModels = { viewModel.refreshModels() },
         )
     }
 }
