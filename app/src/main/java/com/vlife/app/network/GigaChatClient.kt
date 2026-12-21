@@ -1,0 +1,361 @@
+package com.vlife.app.network
+
+import android.content.Context
+import com.vlife.app.R
+import com.vlife.app.data.ChatMessage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.security.KeyStore
+import java.security.cert.CertificateException
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
+import javax.net.ssl.TrustManager
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+
+class GigaChatException(
+    message: String,
+    val needsApiKey: Boolean = false,
+) : Exception(message)
+
+/**
+ * Клиент официального GigaChat REST API.
+ *
+ * Авторизация: POST /api/v2/oauth с ключом авторизации (Basic) -> access_token.
+ * Чат: POST /v1/chat/completions с токеном (Bearer).
+ * В доверенные корни добавлены сертификаты НУЦ Минцифры: без них Android
+ * не доверяет сертификатам api.giga.chat и ngw.devices.sberbank.ru.
+ */
+class GigaChatClient(context: Context) {
+
+    private val appContext = context.applicationContext
+
+    private val httpClient: OkHttpClient by lazy { buildHttpClient() }
+
+    @Volatile
+    private var cachedToken: CachedToken? = null
+
+    @Volatile
+    private var cachedForKey: String? = null
+
+    fun invalidateToken() {
+        cachedToken = null
+        cachedForKey = null
+    }
+
+    /**
+     * Отправляет персонажу системную инструкцию и историю диалога.
+     * Возвращает текст ответа модели. Ошибки приходят с понятным русским текстом.
+     */
+    suspend fun sendMessage(
+        apiKey: String,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+    ): String = withContext(Dispatchers.IO) {
+        val key = apiKey.trim()
+        if (key.isEmpty()) {
+            throw GigaChatException(
+                "Ключ API не указан. Откройте настройки, сохраните ключ и нажмите «Повторить».",
+                needsApiKey = true,
+            )
+        }
+
+        val requestMessages = buildRequestMessages(systemPrompt, history)
+        var token = getAccessToken(key, forceRefresh = false)
+
+        var response = try {
+            executeChat(token, requestMessages)
+        } catch (e: IOException) {
+            throw mapNetworkError(e)
+        }
+
+        if (response.code == 401) {
+            // Токен мог истечь раньше срока — получаем новый и пробуем один раз.
+            response.close()
+            invalidateToken()
+            token = getAccessToken(key, forceRefresh = true)
+            response = try {
+                executeChat(token, requestMessages)
+            } catch (e: IOException) {
+                throw mapNetworkError(e)
+            }
+        }
+
+        response.use { result ->
+            if (!result.isSuccessful) {
+                throw GigaChatException(mapChatHttpError(result.code), needsApiKey = result.code == 401)
+            }
+            val body = result.body?.string().orEmpty()
+            return@withContext parseChatResponse(body)
+        }
+    }
+
+    private fun getAccessToken(key: String, forceRefresh: Boolean): String {
+        val now = System.currentTimeMillis()
+        val cached = cachedToken
+        if (!forceRefresh && cachedForKey == key && cached != null && cached.expiresAt > now + TOKEN_REFRESH_MARGIN_MS) {
+            return cached.value
+        }
+        if (cachedForKey != key) {
+            cachedToken = null
+            cachedForKey = null
+        }
+
+        val request = Request.Builder()
+            .url(OAUTH_URL)
+            .header("Authorization", "Basic $key")
+            .header("RqUID", UUID.randomUUID().toString())
+            .header("Accept", "application/json")
+            .post("scope=$SCOPE".toRequestBody(FORM_MEDIA_TYPE))
+            .build()
+
+        val response = try {
+            httpClient.newCall(request).execute()
+        } catch (e: IOException) {
+            throw mapNetworkError(e)
+        }
+
+        response.use { result ->
+            val rawBody = result.body?.string().orEmpty()
+            if (!result.isSuccessful) {
+                val oauthError = parseOAuthError(rawBody)
+                throw when {
+                    result.code == 401 -> GigaChatException(
+                        "Неверный ключ API. Проверьте ключ в настройках.",
+                        needsApiKey = true,
+                    )
+                    result.code == 400 && oauthError == "invalid_scope" -> GigaChatException(
+                        "Ключ не подходит для личного доступа GigaChat API (GIGACHAT_API_PERS). Проверьте тип ключа в личном кабинете.",
+                        needsApiKey = true,
+                    )
+                    result.code == 400 -> GigaChatException(
+                        "Не удалось получить доступ к Гигачат. Проверьте ключ API и его тариф.",
+                        needsApiKey = true,
+                    )
+                    result.code == 429 -> GigaChatException(
+                        "Слишком много запросов на получение доступа. Подождите немного и повторите.",
+                    )
+                    result.code >= 500 -> GigaChatException(
+                        "Сервис авторизации Гигачат временно недоступен. Повторите попытку позже.",
+                    )
+                    else -> GigaChatException(
+                        "Не удалось получить доступ к Гигачат (код ${result.code}). Повторите попытку.",
+                    )
+                }
+            }
+
+            val json = try {
+                JSONObject(rawBody)
+            } catch (_: JSONException) {
+                throw unexpectedResponse()
+            }
+            val token = json.optString("access_token").takeIf { it.isNotBlank() } ?: throw unexpectedResponse()
+            val fallbackExpiry = now + FALLBACK_TOKEN_LIFETIME_MS
+            val expiresAt = json.optLong("expires_at", fallbackExpiry).let { if (it > 0L) it else fallbackExpiry }
+
+            cachedToken = CachedToken(token, expiresAt)
+            cachedForKey = key
+            return token
+        }
+    }
+
+    private fun executeChat(token: String, messages: JSONArray): Response {
+        val payload = JSONObject()
+            .put("model", MODEL)
+            .put("messages", messages)
+
+        val request = Request.Builder()
+            .url(CHAT_URL)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        return httpClient.newCall(request).execute()
+    }
+
+    private fun buildRequestMessages(systemPrompt: String, history: List<ChatMessage>): JSONArray {
+        val messages = JSONArray()
+        messages.put(
+            JSONObject()
+                .put("role", "system")
+                .put("content", systemPrompt.trim()),
+        )
+        history.takeLast(MAX_HISTORY_MESSAGES).forEach { message ->
+            messages.put(
+                JSONObject()
+                    .put("role", message.role)
+                    .put("content", message.content),
+            )
+        }
+        return messages
+    }
+
+    private fun parseChatResponse(rawBody: String): String {
+        val root = try {
+            JSONObject(rawBody)
+        } catch (_: JSONException) {
+            throw unexpectedResponse()
+        }
+        val content = root.optJSONArray("choices")
+            ?.optJSONObject(0)
+            ?.optJSONObject("message")
+            ?.opt("content") as? String
+        if (content.isNullOrBlank()) {
+            throw GigaChatException("Гигачат вернул пустой ответ. Повторите попытку.")
+        }
+        return content.trim()
+    }
+
+    private fun parseOAuthError(rawBody: String): String? {
+        return try {
+            val json = JSONObject(rawBody)
+            when {
+                json.has("error") -> json.optString("error").takeIf { it.isNotBlank() }
+                json.has("error_description") -> json.optString("error_description").takeIf { it.isNotBlank() }
+                else -> null
+            }
+        } catch (_: JSONException) {
+            null
+        }
+    }
+
+    private fun mapChatHttpError(code: Int): String = when (code) {
+        400 -> "Гигачат отклонил запрос. Проверьте ключ API и попробуйте ещё раз."
+        401 -> "Доступ к Гигачат не подтверждён. Проверьте ключ API в настройках."
+        403 -> "Доступ к Гигачат запрещён. Проверьте, что ключ API активен и у тарифа есть доступ."
+        404 -> "Сервис Гигачат не найден. Проверьте адрес API."
+        413 -> "Сообщение слишком длинное. Сократите текст и повторите."
+        429 -> "Слишком много запросов к Гигачат. Подождите немного и повторите."
+        in 500..599 -> "Сервис Гигачат временно недоступен. Повторите попытку позже."
+        else -> "Гигачат вернул ошибку (код $code). Повторите попытку."
+    }
+
+    private fun mapNetworkError(error: Throwable): GigaChatException = when (error) {
+        is UnknownHostException -> GigaChatException(
+            "Нет подключения к интернету или сервер Гигачат недоступен. Проверьте сеть и повторите.",
+        )
+        is SocketTimeoutException -> GigaChatException(
+            "Сервер Гигачат не ответил вовремя. Повторите попытку.",
+        )
+        is SSLException -> GigaChatException(
+            "Не удалось установить защищённое соединение с Гигачат. Проверьте дату и время на устройстве.",
+        )
+        is ConnectException -> GigaChatException(
+            "Не удалось подключиться к серверу Гигачат. Проверьте интернет и повторите.",
+        )
+        else -> GigaChatException(
+            "Ошибка соединения с сервером Гигачат. Проверьте интернет и повторите.",
+        )
+    }
+
+    private fun unexpectedResponse(): GigaChatException =
+        GigaChatException("Сервис Гигачат вернул неожиданный ответ. Повторите попытку.")
+
+    private fun buildHttpClient(): OkHttpClient {
+        val trustManager = buildTrustManager()
+        val sslContext = SSLContext.getInstance("TLS")
+        sslContext.init(null, arrayOf<TrustManager>(trustManager), null)
+
+        return OkHttpClient.Builder()
+            .sslSocketFactory(sslContext.socketFactory, trustManager)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(120, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    private fun buildTrustManager(): X509TrustManager {
+        val delegates = ArrayList<X509TrustManager>()
+
+        // Обычные системные корни.
+        val systemFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        systemFactory.init(null as KeyStore?)
+        delegates += systemFactory.trustManagers.filterIsInstance<X509TrustManager>()
+
+        // Корневой и выпускающий сертификаты НУЦ Минцифры из ресурсов приложения.
+        val keyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null) }
+        val certificateFactory = CertificateFactory.getInstance("X.509")
+        listOf(
+            R.raw.russian_trusted_root_ca,
+            R.raw.russian_trusted_sub_ca,
+        ).forEachIndexed { index, resId ->
+            appContext.resources.openRawResource(resId).use { input ->
+                val certificate = certificateFactory.generateCertificate(input)
+                keyStore.setCertificateEntry("russian_trusted_ca_$index", certificate)
+            }
+        }
+        val russianFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        russianFactory.init(keyStore)
+        delegates += russianFactory.trustManagers.filterIsInstance<X509TrustManager>()
+
+        return CompositeTrustManager(delegates)
+    }
+
+    private data class CachedToken(val value: String, val expiresAt: Long)
+
+    private class CompositeTrustManager(
+        private val delegates: List<X509TrustManager>,
+    ) : X509TrustManager {
+
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+            checkChain(chain, authType, client = true)
+        }
+
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+            checkChain(chain, authType, client = false)
+        }
+
+        override fun getAcceptedIssuers(): Array<X509Certificate> =
+            delegates.flatMap { it.acceptedIssuers.toList() }.toTypedArray()
+
+        private fun checkChain(chain: Array<out X509Certificate>?, authType: String?, client: Boolean) {
+            var lastError: CertificateException? = null
+            delegates.forEach { delegate ->
+                try {
+                    if (client) {
+                        delegate.checkClientTrusted(chain, authType)
+                    } else {
+                        delegate.checkServerTrusted(chain, authType)
+                    }
+                    return
+                } catch (e: CertificateException) {
+                    lastError = e
+                }
+            }
+            throw lastError ?: CertificateException("Нет доверенного сертификата")
+        }
+    }
+
+    companion object {
+        const val OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
+        const val CHAT_URL = "https://api.giga.chat/v1/chat/completions"
+        const val SCOPE = "GIGACHAT_API_PERS"
+        const val MODEL = "GigaChat"
+
+        private const val MAX_HISTORY_MESSAGES = 40
+        private const val TOKEN_REFRESH_MARGIN_MS = 60_000L
+        private const val FALLBACK_TOKEN_LIFETIME_MS = 25 * 60_000L
+
+        private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded".toMediaType()
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    }
+}

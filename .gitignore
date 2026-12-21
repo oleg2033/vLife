@@ -1,0 +1,29 @@
+# Gradle и IDE
+.gradle/
+build/
+**/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.iml
+.idea/
+local.properties
+.DS_Store
+
+# Секреты и ключи подписи — не коммитить
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+keystore.properties
+signing.properties
+secrets.properties
+api_keys.properties
+google-services.json
+
+# Готовые сборки
+*.apk
+*.aab
+*.ap_
+*.dex

@@ -1,0 +1,66 @@
+name: Build debug APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 platform-tools'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Check armeabi-v7a native libraries
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          echo "Native libraries in APK:"
+          unzip -l "$APK" | grep 'lib/' || true
+          unzip -l "$APK" | grep -q 'lib/armeabi-v7a/.*\.so'
+          if unzip -l "$APK" | grep -Eq 'lib/(arm64-v8a|x86|x86_64)/'; then
+            echo "Unexpected ABI found in APK"
+            exit 1
+          fi
+
+      - name: Prepare APK asset
+        run: cp app/build/outputs/apk/debug/app-debug.apk vLife-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vLife-debug-apk
+          path: vLife-debug.apk
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: build-${{ github.run_number }}.${{ github.run_attempt }}
+        run: |
+          gh release create "$TAG" vLife-debug.apk \
+            --target "$GITHUB_SHA" \
+            --title "vLife debug — сборка ${{ github.run_number }}.${{ github.run_attempt }}" \
+            --notes "Debug-сборка vLife для armeabi-v7a (Android 8.0+). Скачайте vLife-debug.apk и установите на устройство. Ключ API вводится в приложении: Настройки → Ключ API."
