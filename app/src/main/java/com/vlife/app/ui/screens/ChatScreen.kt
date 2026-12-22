@@ -109,8 +109,12 @@ fun ChatScreen(
     modelsError: String?,
     provider: AiProvider,
     altModel: String,
+    altModels: List<String>,
+    altModelsLoading: Boolean,
+    altModelsError: String?,
     onSelectProvider: (AiProvider) -> Unit,
     onSaveAltModel: (String) -> Unit,
+    onRefreshAltModels: () -> Unit,
     onSend: (String) -> Unit,
     onRetry: () -> Unit,
     onRegenerate: () -> Unit,
@@ -158,16 +162,17 @@ fun ChatScreen(
     }
 
     if (showModelPicker) {
+        val alt = provider == AiProvider.ALTERNATIVE
         ModelPickerDialog(
-            availableModels = availableModels,
+            availableModels = if (alt) altModels else availableModels,
             selectedModel = selectedModel,
-            loading = modelsLoading,
-            error = modelsError,
+            loading = if (alt) altModelsLoading else modelsLoading,
+            error = if (alt) altModelsError else modelsError,
             onSelect = { model ->
                 onSelectModel(model)
                 showModelPicker = false
             },
-            onRefresh = onRefreshModels,
+            onRefresh = if (alt) onRefreshAltModels else onRefreshModels,
             onDismiss = { showModelPicker = false },
             provider = provider,
             altModel = altModel,
@@ -344,7 +349,11 @@ fun ChatScreen(
                         onEdit()
                     },
                     onOpenModel = {
-                        if (provider == AiProvider.GIGACHAT) onRefreshModels()
+                        if (provider == AiProvider.GIGACHAT) {
+                            onRefreshModels()
+                        } else {
+                            onRefreshAltModels()
+                        }
                         showModelPicker = true
                     },
                     onOpenProvider = { showProviderPicker = true },

@@ -32,7 +32,7 @@ import com.vlife.app.data.AiProvider
 
 /**
  * Меню выбора модели. Для GigaChat — список моделей («Авто» берёт первую доступную),
- * для альтернативного провайдера — свободный ввод имени модели.
+ * для альтернативного провайдера — список моделей с сервера и ручной ввод.
  */
 @Composable
 fun ModelPickerDialog(
@@ -60,18 +60,81 @@ fun ModelPickerDialog(
                 )
             },
             text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
                     Text(
-                        text = "Введите имя модели, которое принимает сервер. Например: mistral-small-latest, gpt-4o-mini, qwen2.5:7b.",
+                        text = "Выберите модель из списка сервера или введите имя вручную. " +
+                            "Если список не загрузился, проверьте Base URL и ключ API.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(10.dp))
+
+                    availableModels.forEach { model ->
+                        ModelRow(
+                            title = model,
+                            subtitle = null,
+                            selected = altModel == model,
+                            onClick = {
+                                onSelectAltModel(model)
+                                onDismiss()
+                            },
+                        )
+                    }
+
+                    if (loading) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Загружаю список моделей…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    if (!loading && availableModels.isEmpty() && error == null) {
+                        Text(
+                            text = "Список моделей не загружен. Нажмите «Обновить список» или введите модель вручную.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+
+                    if (error != null) {
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+
+                    TextButton(onClick = onRefresh, enabled = !loading) {
+                        Text("Обновить список")
+                    }
+
+                    Spacer(Modifier.height(4.dp))
                     OutlinedTextField(
                         value = draft,
                         onValueChange = { draft = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Модель") },
+                        label = { Text("Имя модели вручную") },
+                        placeholder = { Text("mistral-small-latest, gpt-4o-mini, qwen2.5:7b") },
                         singleLine = true,
                     )
                 }

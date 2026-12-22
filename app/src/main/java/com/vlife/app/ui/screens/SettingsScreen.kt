@@ -65,6 +65,9 @@ fun SettingsScreen(
     hasAltApiKey: Boolean,
     altBaseUrl: String,
     altModel: String,
+    altModels: List<String>,
+    altModelsLoading: Boolean,
+    altModelsError: String?,
     selectedModel: String?,
     availableModels: List<String>,
     modelsLoading: Boolean,
@@ -78,6 +81,7 @@ fun SettingsScreen(
     onSaveAltModel: (String) -> Unit,
     onSelectModel: (String?) -> Unit,
     onRefreshModels: () -> Unit,
+    onRefreshAltModels: () -> Unit,
     onMaxTokensChange: (Int) -> Unit,
 ) {
     var key by rememberSaveable { mutableStateOf("") }
@@ -91,8 +95,8 @@ fun SettingsScreen(
     var altSaved by rememberSaveable { mutableStateOf(false) }
     var altSaving by rememberSaveable { mutableStateOf(false) }
     var altBaseUrlDraft by rememberSaveable { mutableStateOf(altBaseUrl) }
-    var altModelDraft by rememberSaveable { mutableStateOf(altModel) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
+    var showAltModelPicker by rememberSaveable { mutableStateOf(false) }
     var maxTokensDraft by remember(maxTokens) { mutableFloatStateOf(maxTokens.toFloat()) }
 
     val uriHandler = LocalUriHandler.current
@@ -170,6 +174,21 @@ fun SettingsScreen(
             },
             onRefresh = onRefreshModels,
             onDismiss = { showModelPicker = false },
+        )
+    }
+
+    if (showAltModelPicker) {
+        ModelPickerDialog(
+            availableModels = altModels,
+            selectedModel = null,
+            loading = altModelsLoading,
+            error = altModelsError,
+            onSelect = {},
+            onRefresh = onRefreshAltModels,
+            onDismiss = { showAltModelPicker = false },
+            provider = com.vlife.app.data.AiProvider.ALTERNATIVE,
+            altModel = altModel,
+            onSelectAltModel = { model -> onSaveAltModel(model) },
         )
     }
 
@@ -473,21 +492,53 @@ fun SettingsScreen(
                 shape = RoundedCornerShape(16.dp),
             )
 
-            OutlinedTextField(
-                value = altModelDraft,
-                onValueChange = {
-                    altModelDraft = it
-                    onSaveAltModel(it)
+            Text(
+                text = "Модель альтернативного провайдера",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+            Surface(
+                onClick = {
+                    onRefreshAltModels()
+                    showAltModelPicker = true
                 },
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Модель (альтернативный провайдер)") },
-                placeholder = { Text("mistral-small-latest, gpt-4o-mini, qwen2.5:7b") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                supportingText = {
-                    Text("Свободный ввод: точное имя модели, которое принимает сервер.")
-                },
-                shape = RoundedCornerShape(16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Модель",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = altModel.ifBlank { "Не выбрана — нажмите, чтобы выбрать" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text(
+                text = "Список моделей загружается с сервера по адресу <Base URL>/models. Если список пуст, модель можно ввести вручную.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
 
             Spacer(Modifier.height(4.dp))

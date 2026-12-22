@@ -23,9 +23,10 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
 /**
- * Клиент OpenAI-совместимого API: POST <Base URL>/chat/completions.
- * Подходит для Mistral, OpenRouter, Ollama и других совместимых серверов.
- * Использует системные корневые сертификаты; проверка TLS не отключена.
+ * Клиент OpenAI-совместимого API: POST <Base URL>/chat/completions и
+ * GET <Base URL>/models. Подходит для Mistral, OpenRouter, Ollama и других
+ * совместимых серверов. Использует системные корневые сертификаты; проверка TLS
+ * не отключена.
  */
 class OpenAiCompatibleClient : AiClient {
 
@@ -69,18 +70,65 @@ class OpenAiCompatibleClient : AiClient {
         complete(url, apiKey.trim(), requestedModel, requestMessages, maxTokens, logLabel = "memory").content
     }
 
+    /**
+     * Возвращает список моделей из GET <Base URL>/models. Ключ необязателен:
+     * локальный сервер вроде Ollama работает без него.
+     */
+    suspend fun fetchModels(apiKey: String, baseUrl: String?): List<String> =
+        withContext(Dispatchers.IO) {
+            val url = buildModelsEndpoint(baseUrl)
+            val builder = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .get()
+            if (apiKey.isNotBlank()) {
+                builder.header("Authorization", "Bearer ${apiKey.trim()}")
+            }
+            val request = try {
+                builder.build()
+            } catch (_: IllegalArgumentException) {
+                throw AiException(
+                    "Неверный Base URL альтернативного провайдера. Проверьте адрес в настройках.",
+                    needsApiKey = true,
+                )
+            }
+            val response = try {
+                httpClient.newCall(request).execute()
+            } catch (e: IOException) {
+                Log.w(LOG_TAG, "Alternative models network error: $url", e)
+                throw mapNetworkError(e)
+            }
+            response.use { result ->
+                val body = result.body?.string().orEmpty()
+                if (!result.isSuccessful) {
+                    Log.w(LOG_TAG, "Alternative models HTTP ${result.code}: ${body.take(300)}")
+                    throw AiException(
+                        mapHttpError(result.code, model = null, body = body),
+                        needsApiKey = result.code == 401 || result.code == 403,
+                    )
+                }
+                val ids = parseModelIds(body)
+                if (ids.isEmpty()) {
+                    throw AiException(
+                        "Провайдер не вернул список моделей. Введите имя модели вручную.",
+                    )
+                }
+                ids
+            }
+        }
+
     private fun requireModel(model: String?): String {
         val value = model?.trim().orEmpty()
         if (value.isEmpty()) {
             throw AiException(
-                "Модель альтернативного провайдера не указана. Откройте настройки и введите модель.",
+                "Модель альтернативного провайдера не указана. Откройте настройки и выберите модель.",
                 needsApiKey = true,
             )
         }
         return value
     }
 
-    private fun buildEndpoint(baseUrl: String?): String {
+    private fun requireBaseUrl(baseUrl: String?): String {
         val raw = baseUrl?.trim().orEmpty()
         if (raw.isEmpty()) {
             throw AiException(
@@ -94,8 +142,22 @@ class OpenAiCompatibleClient : AiClient {
                 needsApiKey = true,
             )
         }
-        val base = raw.trimEnd('/')
+        return raw.trimEnd('/')
+    }
+
+    private fun buildEndpoint(baseUrl: String?): String {
+        val base = requireBaseUrl(baseUrl)
         return if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
+    }
+
+    private fun buildModelsEndpoint(baseUrl: String?): String {
+        val base = requireBaseUrl(baseUrl)
+        val root = if (base.endsWith("/chat/completions")) {
+            base.removeSuffix("/chat/completions")
+        } else {
+            base
+        }
+        return "$root/models"
     }
 
     private fun complete(
@@ -109,6 +171,7 @@ class OpenAiCompatibleClient : AiClient {
         val payload = JSONObject()
             .put("model", model)
             .put("messages", requestMessages)
+            .put("stream", false)
         if (maxTokens > 0) {
             payload.put("max_tokens", maxTokens)
         }
@@ -129,16 +192,21 @@ class OpenAiCompatibleClient : AiClient {
             )
         }
 
+        Log.i(LOG_TAG, "Alternative $logLabel request: model=$model, url=$url, messages=${requestMessages.length()}")
+
         val response = try {
             httpClient.newCall(request).execute()
         } catch (e: IOException) {
+            Log.w(LOG_TAG, "Alternative $logLabel network error: $url", e)
             throw mapNetworkError(e)
         }
 
         response.use { result ->
             if (!result.isSuccessful) {
+                val errorBody = result.body?.string().orEmpty()
+                Log.w(LOG_TAG, "Alternative $logLabel HTTP ${result.code}: ${errorBody.take(300)}")
                 throw AiException(
-                    mapHttpError(result.code, model),
+                    mapHttpError(result.code, model, errorBody),
                     needsApiKey = result.code == 401 || result.code == 403,
                 )
             }
@@ -178,10 +246,15 @@ class OpenAiCompatibleClient : AiClient {
         } catch (_: JSONException) {
             throw AiException("Сервер провайдера вернул неожиданный ответ. Повторите попытку.")
         }
+        val errorMessage = extractServerMessage(rawBody)
         val firstChoice = root.optJSONArray("choices")?.optJSONObject(0)
-        val content = (firstChoice?.optJSONObject("message")?.opt("content") as? String)
+        val messageObject = firstChoice?.optJSONObject("message")
+        val content = extractContent(messageObject?.opt("content"))
             ?: (firstChoice?.opt("text") as? String)
         if (content.isNullOrBlank()) {
+            if (!errorMessage.isNullOrBlank()) {
+                throw AiException("Провайдер вернул ошибку: $errorMessage")
+            }
             throw AiException("Провайдер вернул пустой ответ. Повторите попытку.")
         }
         val usage = root.optJSONObject("usage")?.let { json ->
@@ -197,15 +270,68 @@ class OpenAiCompatibleClient : AiClient {
         return ChatResult(content.trim(), usage)
     }
 
-    private fun mapHttpError(code: Int, model: String): String = when (code) {
-        400 -> "Сервер отклонил запрос. Проверьте Base URL, модель и ключ API в настройках."
-        401 -> "Ключ API не подошёл. Проверьте ключ альтернативного провайдера в настройках."
-        403 -> "Доступ запрещён. Проверьте ключ API и права в личном кабинете провайдера."
-        404 -> "Сервер не нашёл модель «$model» или адрес. Проверьте Base URL и название модели в настройках."
-        413 -> "Сообщение слишком длинное. Сократите текст и повторите."
-        429 -> "Слишком много запросов к провайдеру. Подождите немного и повторите."
-        in 500..599 -> "Сервер провайдера временно недоступен. Повторите попытку позже."
-        else -> "Провайдер вернул ошибку (код $code). Повторите попытку."
+    /** Текст ответа бывает строкой или массивом частей (новый формат OpenAI). */
+    private fun extractContent(value: Any?): String? = when (value) {
+        is String -> value
+        is JSONArray -> buildString {
+            for (index in 0 until value.length()) {
+                val part = value.opt(index)
+                when (part) {
+                    is String -> append(part)
+                    is JSONObject -> append(part.optString("text"))
+                }
+            }
+        }
+        else -> null
+    }
+
+    private fun parseModelIds(rawBody: String): List<String> = try {
+        val root = JSONObject(rawBody)
+        val data = root.optJSONArray("data") ?: root.optJSONArray("models")
+        if (data == null) {
+            emptyList()
+        } else {
+            (0 until data.length()).mapNotNull { index ->
+                val item = data.optJSONObject(index) ?: return@mapNotNull null
+                item.optString("id").takeIf { it.isNotBlank() }
+                    ?: item.optString("name").takeIf { it.isNotBlank() }
+            }.distinct().sorted()
+        }
+    } catch (_: JSONException) {
+        emptyList()
+    }
+
+    /** Достаёт текст ошибки из тела ответа сервера, если он есть. */
+    private fun extractServerMessage(rawBody: String): String? = try {
+        val root = JSONObject(rawBody)
+        val error = root.opt("error")
+        val message = when (error) {
+            is JSONObject -> error.optString("message")
+            is String -> error
+            else -> root.optString("message")
+        }
+        message.trim().takeIf { it.isNotEmpty() }?.take(200)
+    } catch (_: JSONException) {
+        null
+    }
+
+    private fun mapHttpError(code: Int, model: String?, body: String): String {
+        val base = when (code) {
+            400 -> "Сервер отклонил запрос. Проверьте Base URL, модель и ключ API в настройках."
+            401 -> "Ключ API не подошёл. Проверьте ключ альтернативного провайдера в настройках."
+            403 -> "Доступ запрещён. Проверьте ключ API и права в личном кабинете провайдера."
+            404 -> if (model != null) {
+                "Сервер не нашёл модель «$model» или адрес. Проверьте Base URL и название модели в настройках."
+            } else {
+                "Сервер не нашёл адрес. Проверьте Base URL в настройках."
+            }
+            413 -> "Сообщение слишком длинное. Сократите текст и повторите."
+            429 -> "Слишком много запросов к провайдеру. Подождите немного и повторите."
+            in 500..599 -> "Сервер провайдера временно недоступен. Повторите попытку позже."
+            else -> "Провайдер вернул ошибку (код $code). Повторите попытку."
+        }
+        val detail = extractServerMessage(body)
+        return if (detail.isNullOrBlank() || code == 404) base else "$base Ответ сервера: $detail"
     }
 
     private fun mapNetworkError(error: Throwable): AiException = when (error) {
@@ -228,10 +354,10 @@ class OpenAiCompatibleClient : AiClient {
 
     private fun buildHttpClient(): OkHttpClient {
         return OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(180, TimeUnit.SECONDS)
+            .callTimeout(120, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }

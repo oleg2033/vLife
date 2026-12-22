@@ -44,6 +44,9 @@ data class AppUiState(
     val hasAltApiKey: Boolean = false,
     val altBaseUrl: String = "",
     val altModel: String = "",
+    val altModels: List<String> = emptyList(),
+    val altModelsLoading: Boolean = false,
+    val altModelsError: String? = null,
     val loaded: Boolean = false,
     val availableModels: List<String> = emptyList(),
     val selectedModel: String? = null,
@@ -381,7 +384,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun saveAltBaseUrl(value: String) {
         val normalized = value.trim()
         prefs.edit().putString(KEY_ALT_BASE_URL, normalized).apply()
-        _uiState.update { it.copy(altBaseUrl = normalized) }
+        _uiState.update { state ->
+            val changed = state.altBaseUrl != normalized
+            state.copy(
+                altBaseUrl = normalized,
+                altModels = if (changed) emptyList() else state.altModels,
+                altModelsError = if (changed) null else state.altModelsError,
+            )
+        }
     }
 
     /** Сохраняет свободно введённое имя модели альтернативного провайдера. */
@@ -397,6 +407,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(provider = provider) }
         if (provider == AiProvider.GIGACHAT && _uiState.value.hasApiKey && _uiState.value.availableModels.isEmpty()) {
             refreshModels()
+        }
+        if (provider == AiProvider.ALTERNATIVE && _uiState.value.altModels.isEmpty() &&
+            _uiState.value.altBaseUrl.isNotBlank()
+        ) {
+            refreshAltModels()
         }
     }
 
@@ -528,6 +543,54 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         modelsLoading = false,
                         modelsError = "Не удалось загрузить список моделей. Повторите попытку.",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Загружает список доступных моделей альтернативного провайдера
+     * из GET <Base URL>/models для меню выбора модели.
+     */
+    fun refreshAltModels() {
+        if (_uiState.value.altModelsLoading) return
+        viewModelScope.launch {
+            val baseUrl = _uiState.value.altBaseUrl.trim()
+            if (baseUrl.isBlank()) {
+                _uiState.update {
+                    it.copy(
+                        altModelsLoading = false,
+                        altModelsError = "Сначала укажите Base URL альтернативного провайдера в настройках.",
+                    )
+                }
+                return@launch
+            }
+            val apiKey = withContext(Dispatchers.IO) { keyStore.getAltApiKey() }
+            _uiState.update { it.copy(altModelsLoading = true, altModelsError = null) }
+            try {
+                val models = openAiClient.fetchModels(apiKey, baseUrl)
+                _uiState.update {
+                    it.copy(
+                        altModels = models,
+                        altModelsLoading = false,
+                        altModelsError = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AiException) {
+                _uiState.update {
+                    it.copy(
+                        altModelsLoading = false,
+                        altModelsError = e.message ?: "Не удалось загрузить список моделей.",
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update {
+                    it.copy(
+                        altModelsLoading = false,
+                        altModelsError = "Не удалось загрузить список моделей. Повторите попытку.",
                     )
                 }
             }
