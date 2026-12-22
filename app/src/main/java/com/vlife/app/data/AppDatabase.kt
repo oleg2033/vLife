@@ -43,6 +43,8 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 character_id INTEGER NOT NULL,
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
+                image_path TEXT NOT NULL DEFAULT '',
+                image_file_id TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL,
                 FOREIGN KEY(character_id) REFERENCES characters(id) ON DELETE CASCADE
             )
@@ -71,6 +73,26 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             db.delete("lorebook_entries", "character_id IN (SELECT id FROM characters WHERE is_builtin = 1)", null)
             db.delete("messages", "character_id IN (SELECT id FROM characters WHERE is_builtin = 1)", null)
             db.delete("characters", "is_builtin = 1", null)
+        }
+        if (oldVersion < 5) {
+            ensureMessageImageColumns(db)
+        }
+    }
+
+    /** Добавляет колонки изображений в messages, если их ещё нет. */
+    private fun ensureMessageImageColumns(db: SQLiteDatabase) {
+        val existing = HashSet<String>()
+        db.rawQuery("PRAGMA table_info(messages)", null).use { cursor ->
+            val nameIndex = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIndex >= 0) existing.add(cursor.getString(nameIndex))
+            }
+        }
+        if ("image_path" !in existing) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN image_path TEXT NOT NULL DEFAULT ''")
+        }
+        if ("image_file_id" !in existing) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN image_file_id TEXT NOT NULL DEFAULT ''")
         }
     }
 
@@ -480,7 +502,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
 
     companion object {
         private const val DB_NAME = "vlife.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
 
         private val CHARACTER_COLUMNS = arrayOf(
             "id",
