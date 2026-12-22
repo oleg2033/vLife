@@ -75,47 +75,60 @@ class OpenAiCompatibleClient : AiClient {
      * локальный сервер вроде Ollama работает без него.
      */
     suspend fun fetchModels(apiKey: String, baseUrl: String?): List<String> =
-        withContext(Dispatchers.IO) {
-            val url = buildModelsEndpoint(baseUrl)
-            val builder = Request.Builder()
-                .url(url)
-                .header("Accept", "application/json")
-                .get()
-            if (apiKey.isNotBlank()) {
-                builder.header("Authorization", "Bearer ${apiKey.trim()}")
-            }
-            val request = try {
-                builder.build()
-            } catch (_: IllegalArgumentException) {
+        requestModels(apiKey, baseUrl, requireNonEmpty = true)
+
+    /**
+     * Проверяет ключ и Base URL запросом GET <Base URL>/models.
+     * Возвращает список моделей; он может быть пустым, если сервер его не отдал.
+     */
+    suspend fun verifyKey(apiKey: String, baseUrl: String?): List<String> =
+        requestModels(apiKey, baseUrl, requireNonEmpty = false)
+
+    private suspend fun requestModels(
+        apiKey: String,
+        baseUrl: String?,
+        requireNonEmpty: Boolean,
+    ): List<String> = withContext(Dispatchers.IO) {
+        val url = buildModelsEndpoint(baseUrl)
+        val builder = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .get()
+        if (apiKey.isNotBlank()) {
+            builder.header("Authorization", "Bearer ${apiKey.trim()}")
+        }
+        val request = try {
+            builder.build()
+        } catch (_: IllegalArgumentException) {
+            throw AiException(
+                "Неверный Base URL альтернативного провайдера. Проверьте адрес в настройках.",
+                needsApiKey = true,
+            )
+        }
+        val response = try {
+            httpClient.newCall(request).execute()
+        } catch (e: IOException) {
+            Log.w(LOG_TAG, "Alternative models network error: $url", e)
+            throw mapNetworkError(e)
+        }
+        response.use { result ->
+            val body = result.body?.string().orEmpty()
+            if (!result.isSuccessful) {
+                Log.w(LOG_TAG, "Alternative models HTTP ${result.code}: ${body.take(300)}")
                 throw AiException(
-                    "Неверный Base URL альтернативного провайдера. Проверьте адрес в настройках.",
-                    needsApiKey = true,
+                    mapHttpError(result.code, model = null, body = body),
+                    needsApiKey = result.code == 401 || result.code == 403,
                 )
             }
-            val response = try {
-                httpClient.newCall(request).execute()
-            } catch (e: IOException) {
-                Log.w(LOG_TAG, "Alternative models network error: $url", e)
-                throw mapNetworkError(e)
+            val ids = parseModelIds(body)
+            if (requireNonEmpty && ids.isEmpty()) {
+                throw AiException(
+                    "Провайдер не вернул список моделей. Введите имя модели вручную.",
+                )
             }
-            response.use { result ->
-                val body = result.body?.string().orEmpty()
-                if (!result.isSuccessful) {
-                    Log.w(LOG_TAG, "Alternative models HTTP ${result.code}: ${body.take(300)}")
-                    throw AiException(
-                        mapHttpError(result.code, model = null, body = body),
-                        needsApiKey = result.code == 401 || result.code == 403,
-                    )
-                }
-                val ids = parseModelIds(body)
-                if (ids.isEmpty()) {
-                    throw AiException(
-                        "Провайдер не вернул список моделей. Введите имя модели вручную.",
-                    )
-                }
-                ids
-            }
+            ids
         }
+    }
 
     private fun requireModel(model: String?): String {
         val value = model?.trim().orEmpty()
@@ -337,18 +350,23 @@ class OpenAiCompatibleClient : AiClient {
     private fun mapNetworkError(error: Throwable): AiException = when (error) {
         is UnknownHostException -> AiException(
             "Нет подключения к интернету или сервер провайдера недоступен. Проверьте сеть и адрес в настройках.",
+            isNetwork = true,
         )
         is SocketTimeoutException -> AiException(
             "Сервер провайдера не ответил вовремя. Повторите попытку.",
+            isNetwork = true,
         )
         is SSLException -> AiException(
             "Не удалось установить защищённое соединение с провайдером. Проверьте адрес и дату на устройстве.",
+            isNetwork = true,
         )
         is ConnectException -> AiException(
             "Не удалось подключиться к серверу провайдера. Проверьте адрес и интернет.",
+            isNetwork = true,
         )
         else -> AiException(
             "Ошибка соединения с сервером провайдера. Проверьте интернет и повторите.",
+            isNetwork = true,
         )
     }
 

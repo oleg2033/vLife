@@ -29,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -54,10 +55,14 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vlife.app.data.TokenUsage
+import com.vlife.app.ui.KeyCheckResult
 import com.vlife.app.ui.components.ModelPickerDialog
 import kotlin.math.roundToInt
 
 private const val GIGACHAT_CABINET_URL = "https://developers.sber.ru/docs/ru/gigachat/quickstart/ind-create-project"
+
+/** Состояние проверки ключа API в поле настроек. */
+private enum class KeyStatus { IDLE, CHECKING, VALID, INVALID, NO_CONNECTION }
 
 @Composable
 fun SettingsScreen(
@@ -75,8 +80,8 @@ fun SettingsScreen(
     maxTokens: Int,
     lastUsage: TokenUsage?,
     onBack: () -> Unit,
-    onSaveKey: (String, (Boolean) -> Unit) -> Unit,
-    onSaveAltKey: (String, (Boolean) -> Unit) -> Unit,
+    onSaveKey: (String, (KeyCheckResult) -> Unit) -> Unit,
+    onSaveAltKey: (String, (KeyCheckResult) -> Unit) -> Unit,
     onSaveAltBaseUrl: (String) -> Unit,
     onSaveAltModel: (String) -> Unit,
     onSelectModel: (String?) -> Unit,
@@ -86,14 +91,12 @@ fun SettingsScreen(
 ) {
     var key by rememberSaveable { mutableStateOf("") }
     var visible by rememberSaveable { mutableStateOf(false) }
-    var error by rememberSaveable { mutableStateOf<String?>(null) }
-    var saved by rememberSaveable { mutableStateOf(false) }
-    var saving by rememberSaveable { mutableStateOf(false) }
+    var keyStatus by rememberSaveable { mutableStateOf(KeyStatus.IDLE) }
+    var keyMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var altKey by rememberSaveable { mutableStateOf("") }
     var altVisible by rememberSaveable { mutableStateOf(false) }
-    var altError by rememberSaveable { mutableStateOf<String?>(null) }
-    var altSaved by rememberSaveable { mutableStateOf(false) }
-    var altSaving by rememberSaveable { mutableStateOf(false) }
+    var altKeyStatus by rememberSaveable { mutableStateOf(KeyStatus.IDLE) }
+    var altKeyMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var altBaseUrlDraft by rememberSaveable { mutableStateOf(altBaseUrl) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
     var showAltModelPicker by rememberSaveable { mutableStateOf(false) }
@@ -104,28 +107,35 @@ fun SettingsScreen(
 
     val submit: () -> Unit = {
         when {
-            saving -> Unit
+            keyStatus == KeyStatus.CHECKING -> Unit
             key.isBlank() -> {
-                error = if (hasApiKey) {
+                keyStatus = KeyStatus.INVALID
+                keyMessage = if (hasApiKey) {
                     "Введите новый ключ, чтобы заменить сохранённый."
                 } else {
                     "Введите ключ API."
                 }
-                saved = false
             }
             else -> {
                 focusManager.clearFocus()
-                error = null
-                saved = false
-                saving = true
-                onSaveKey(key) { ok ->
-                    saving = false
-                    if (ok) {
-                        key = ""
-                        visible = false
-                        saved = true
-                    } else {
-                        error = "Не удалось сохранить ключ. Повторите попытку."
+                keyStatus = KeyStatus.CHECKING
+                keyMessage = null
+                onSaveKey(key) { result ->
+                    when (result) {
+                        is KeyCheckResult.Valid -> {
+                            key = ""
+                            visible = false
+                            keyStatus = KeyStatus.VALID
+                            keyMessage = null
+                        }
+                        is KeyCheckResult.Invalid -> {
+                            keyStatus = KeyStatus.INVALID
+                            keyMessage = result.message
+                        }
+                        is KeyCheckResult.NetworkError -> {
+                            keyStatus = KeyStatus.NO_CONNECTION
+                            keyMessage = result.message
+                        }
                     }
                 }
             }
@@ -134,28 +144,35 @@ fun SettingsScreen(
 
     val submitAltKey: () -> Unit = {
         when {
-            altSaving -> Unit
+            altKeyStatus == KeyStatus.CHECKING -> Unit
             altKey.isBlank() -> {
-                altError = if (hasAltApiKey) {
+                altKeyStatus = KeyStatus.INVALID
+                altKeyMessage = if (hasAltApiKey) {
                     "Введите новый ключ, чтобы заменить сохранённый."
                 } else {
-                    "Введите ключ API. Для локального сервера без ключа оставьте поле пустым."
+                    "Введите ключ API."
                 }
-                altSaved = false
             }
             else -> {
                 focusManager.clearFocus()
-                altError = null
-                altSaved = false
-                altSaving = true
-                onSaveAltKey(altKey) { ok ->
-                    altSaving = false
-                    if (ok) {
-                        altKey = ""
-                        altVisible = false
-                        altSaved = true
-                    } else {
-                        altError = "Не удалось сохранить ключ. Повторите попытку."
+                altKeyStatus = KeyStatus.CHECKING
+                altKeyMessage = null
+                onSaveAltKey(altKey) { result ->
+                    when (result) {
+                        is KeyCheckResult.Valid -> {
+                            altKey = ""
+                            altVisible = false
+                            altKeyStatus = KeyStatus.VALID
+                            altKeyMessage = null
+                        }
+                        is KeyCheckResult.Invalid -> {
+                            altKeyStatus = KeyStatus.INVALID
+                            altKeyMessage = result.message
+                        }
+                        is KeyCheckResult.NetworkError -> {
+                            altKeyStatus = KeyStatus.NO_CONNECTION
+                            altKeyMessage = result.message
+                        }
                     }
                 }
             }
@@ -283,9 +300,12 @@ fun SettingsScreen(
                 value = key,
                 onValueChange = {
                     key = it
-                    if (error != null) error = null
-                    saved = false
+                    if (keyStatus != KeyStatus.IDLE) {
+                        keyStatus = KeyStatus.IDLE
+                        keyMessage = null
+                    }
                 },
+                enabled = keyStatus != KeyStatus.CHECKING,
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Ключ API") },
                 placeholder = {
@@ -298,7 +318,7 @@ fun SettingsScreen(
                     )
                 },
                 singleLine = true,
-                isError = error != null,
+                isError = keyStatus == KeyStatus.INVALID || keyStatus == KeyStatus.NO_CONNECTION,
                 visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
@@ -311,39 +331,49 @@ fun SettingsScreen(
                     }
                 },
                 supportingText = {
-                    Text(
-                        text = error ?: when {
-                            saved -> "Ключ сохранён."
+                    val status = keyStatus
+                    val text = when (status) {
+                        KeyStatus.CHECKING -> "Проверяем…"
+                        KeyStatus.VALID -> "Ключ действителен."
+                        KeyStatus.INVALID, KeyStatus.NO_CONNECTION -> keyMessage ?: "Ключ не подошёл."
+                        KeyStatus.IDLE -> keyMessage ?: when {
                             hasApiKey -> "Хранится в зашифрованном виде. Введите новый ключ, только чтобы заменить старый."
-                            else -> "Хранится в зашифрованном виде и не попадает в резервные копии."
-                        },
-                        color = when {
-                            error != null -> MaterialTheme.colorScheme.error
-                            saved -> MaterialTheme.colorScheme.secondary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
+                            else -> "Ключ проверяется до сохранения и хранится в зашифрованном виде."
+                        }
+                    }
+                    val color = when (status) {
+                        KeyStatus.VALID -> MaterialTheme.colorScheme.secondary
+                        KeyStatus.INVALID, KeyStatus.NO_CONNECTION -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Text(text = text, color = color)
                 },
                 shape = RoundedCornerShape(16.dp),
             )
 
             Button(
                 onClick = { submit() },
-                enabled = !saving,
+                enabled = keyStatus != KeyStatus.CHECKING,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp),
                 shape = RoundedCornerShape(50),
             ) {
-                if (saving) {
+                if (keyStatus == KeyStatus.CHECKING) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(20.dp),
                         strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        color = LocalContentColor.current,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Проверяем…",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 } else {
                     Text(
-                        text = "Сохранить ключ",
+                        text = "Проверить и сохранить",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -405,9 +435,12 @@ fun SettingsScreen(
                 value = altKey,
                 onValueChange = {
                     altKey = it
-                    if (altError != null) altError = null
-                    altSaved = false
+                    if (altKeyStatus != KeyStatus.IDLE) {
+                        altKeyStatus = KeyStatus.IDLE
+                        altKeyMessage = null
+                    }
                 },
+                enabled = altKeyStatus != KeyStatus.CHECKING,
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Ключ API (альтернативный провайдер)") },
                 placeholder = {
@@ -420,7 +453,7 @@ fun SettingsScreen(
                     )
                 },
                 singleLine = true,
-                isError = altError != null,
+                isError = altKeyStatus == KeyStatus.INVALID || altKeyStatus == KeyStatus.NO_CONNECTION,
                 visualTransformation = if (altVisible) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
@@ -433,39 +466,49 @@ fun SettingsScreen(
                     }
                 },
                 supportingText = {
-                    Text(
-                        text = altError ?: when {
-                            altSaved -> "Ключ сохранён."
+                    val status = altKeyStatus
+                    val text = when (status) {
+                        KeyStatus.CHECKING -> "Проверяем…"
+                        KeyStatus.VALID -> "Ключ действителен."
+                        KeyStatus.INVALID, KeyStatus.NO_CONNECTION -> altKeyMessage ?: "Ключ не подошёл."
+                        KeyStatus.IDLE -> altKeyMessage ?: when {
                             hasAltApiKey -> "Хранится в зашифрованном виде. Введите новый ключ, только чтобы заменить старый."
-                            else -> "Хранится в зашифрованном виде. Для Ollama без ключа поле можно не заполнять."
-                        },
-                        color = when {
-                            altError != null -> MaterialTheme.colorScheme.error
-                            altSaved -> MaterialTheme.colorScheme.secondary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
+                            else -> "Ключ проверяется запросом <Base URL>/models до сохранения и хранится в зашифрованном виде."
+                        }
+                    }
+                    val color = when (status) {
+                        KeyStatus.VALID -> MaterialTheme.colorScheme.secondary
+                        KeyStatus.INVALID, KeyStatus.NO_CONNECTION -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Text(text = text, color = color)
                 },
                 shape = RoundedCornerShape(16.dp),
             )
 
             Button(
                 onClick = { submitAltKey() },
-                enabled = !altSaving,
+                enabled = altKeyStatus != KeyStatus.CHECKING,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp),
                 shape = RoundedCornerShape(50),
             ) {
-                if (altSaving) {
+                if (altKeyStatus == KeyStatus.CHECKING) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(20.dp),
                         strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        color = LocalContentColor.current,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Проверяем…",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 } else {
                     Text(
-                        text = "Сохранить ключ альтернативного провайдера",
+                        text = "Проверить и сохранить",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )

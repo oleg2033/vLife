@@ -37,7 +37,8 @@ import javax.net.ssl.X509TrustManager
 class GigaChatException(
     message: String,
     needsApiKey: Boolean = false,
-) : AiException(message, needsApiKey)
+    isNetwork: Boolean = false,
+) : AiException(message, needsApiKey, isNetwork)
 
 /**
  * Клиент официального GigaChat REST API.
@@ -211,6 +212,17 @@ class GigaChatClient(context: Context) : AiClient {
                 throw GigaChatException("Гигачат не вернул список моделей. Повторите попытку позже.")
             }
             return@withContext ids
+        }
+    }
+
+    /**
+     * Проверяет ключ API до сохранения: запрашивает новый токен в OAuth.
+     * Если ключ принят, токен остаётся в кэше для списка моделей и чата.
+     */
+    suspend fun verifyKey(apiKey: String) {
+        withContext(Dispatchers.IO) {
+            val key = requireKey(apiKey)
+            getAccessToken(key, forceRefresh = true)
         }
     }
 
@@ -410,18 +422,23 @@ class GigaChatClient(context: Context) : AiClient {
     private fun mapNetworkError(error: Throwable): GigaChatException = when (error) {
         is UnknownHostException -> GigaChatException(
             "Нет подключения к интернету или сервер Гигачат недоступен. Проверьте сеть и повторите.",
+            isNetwork = true,
         )
         is SocketTimeoutException -> GigaChatException(
             "Сервер Гигачат не ответил вовремя. Повторите попытку.",
+            isNetwork = true,
         )
         is SSLException -> GigaChatException(
             "Не удалось установить защищённое соединение с Гигачат. Проверьте дату и время на устройстве.",
+            isNetwork = true,
         )
         is ConnectException -> GigaChatException(
             "Не удалось подключиться к серверу Гигачат. Проверьте интернет и повторите.",
+            isNetwork = true,
         )
         else -> GigaChatException(
             "Ошибка соединения с сервером Гигачат. Проверьте интернет и повторите.",
+            isNetwork = true,
         )
     }
 

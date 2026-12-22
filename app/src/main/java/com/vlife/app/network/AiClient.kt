@@ -7,6 +7,7 @@ import com.vlife.app.data.ChatResult
 open class AiException(
     message: String,
     val needsApiKey: Boolean = false,
+    val isNetwork: Boolean = false,
 ) : Exception(message)
 
 /**

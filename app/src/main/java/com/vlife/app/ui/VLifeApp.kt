@@ -319,10 +319,10 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             lastUsage = state.lastUsage,
             onBack = { goBack() },
             onSaveKey = { key, onResult ->
-                viewModel.saveApiKey(key) { success -> onResult(success) }
+                viewModel.verifyAndSaveApiKey(key) { result -> onResult(result) }
             },
             onSaveAltKey = { key, onResult ->
-                viewModel.saveAltApiKey(key) { success -> onResult(success) }
+                viewModel.verifyAndSaveAltApiKey(key) { result -> onResult(result) }
             },
             onSaveAltBaseUrl = { url -> viewModel.saveAltBaseUrl(url) },
             onSaveAltModel = { model -> viewModel.saveAltModel(model) },

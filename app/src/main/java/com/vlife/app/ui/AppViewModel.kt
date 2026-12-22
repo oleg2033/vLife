@@ -1,6 +1,7 @@
 package com.vlife.app.ui
 
 import android.app.Application
+import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.vlife.app.data.ACTIVE_HISTORY_MESSAGES
@@ -31,6 +32,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Результат проверки ключа API перед сохранением. */
+sealed class KeyCheckResult {
+    data object Valid : KeyCheckResult()
+    data class Invalid(val message: String) : KeyCheckResult()
+    data class NetworkError(val message: String) : KeyCheckResult()
+}
 
 data class AppUiState(
     val characters: List<Character> = emptyList(),
@@ -340,9 +348,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveApiKey(rawKey: String, onFinished: (Boolean) -> Unit) {
+    /**
+     * Проверяет ключ Гигачат до сохранения: формат, затем запрос токена в OAuth.
+     * Ключ сохраняется в шифрованном хранилище только после успешной проверки.
+     */
+    fun verifyAndSaveApiKey(rawKey: String, onFinished: (KeyCheckResult) -> Unit) {
         val normalized = normalizeApiKey(rawKey)
         viewModelScope.launch {
+            val formatError = validateGigaChatKeyFormat(normalized)
+            if (formatError != null) {
+                onFinished(KeyCheckResult.Invalid("Ключ не подошёл. $formatError"))
+                return@launch
+            }
+            try {
+                withContext(Dispatchers.IO) { gigaChatClient.verifyKey(normalized) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AiException) {
+                val result = if (e.isNetwork) {
+                    KeyCheckResult.NetworkError("Нет связи. Проверьте интернет и повторите.")
+                } else {
+                    KeyCheckResult.Invalid("Ключ не подошёл. ${e.message ?: "Проверьте ключ в настройках."}")
+                }
+                onFinished(result)
+                return@launch
+            } catch (_: Exception) {
+                onFinished(KeyCheckResult.NetworkError("Нет связи. Проверьте интернет и повторите."))
+                return@launch
+            }
             val saved = try {
                 withContext(Dispatchers.IO) { keyStore.saveApiKey(normalized) }
                 true
@@ -351,20 +384,62 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Exception) {
                 false
             }
-
-            if (saved) {
-                gigaChatClient.invalidateToken()
-                _uiState.update { it.copy(hasApiKey = normalized.isNotBlank()) }
-                if (normalized.isNotBlank()) refreshModels()
+            if (!saved) {
+                onFinished(KeyCheckResult.Invalid("Ключ верный, но сохранить его не удалось. Повторите попытку."))
+                return@launch
             }
-            onFinished(saved)
+            _uiState.update { it.copy(hasApiKey = true) }
+            refreshModels()
+            onFinished(KeyCheckResult.Valid)
         }
     }
 
-    /** Сохраняет ключ альтернативного провайдера в зашифрованном хранилище. */
-    fun saveAltApiKey(rawKey: String, onFinished: (Boolean) -> Unit) {
+    /**
+     * Проверяет ключ альтернативного провайдера до сохранения: формат, затем
+     * GET <Base URL>/models. Ключ сохраняется только после успешной проверки.
+     */
+    fun verifyAndSaveAltApiKey(rawKey: String, onFinished: (KeyCheckResult) -> Unit) {
         val normalized = normalizeApiKey(rawKey)
+        val baseUrl = _uiState.value.altBaseUrl.trim()
         viewModelScope.launch {
+            val formatError = validateAltKeyFormat(normalized)
+            if (formatError != null) {
+                onFinished(KeyCheckResult.Invalid("Ключ не подошёл. $formatError"))
+                return@launch
+            }
+            val baseError = when {
+                baseUrl.isBlank() -> "Сначала укажите Base URL альтернативного провайдера."
+                !baseUrl.startsWith("http://", ignoreCase = true) &&
+                    !baseUrl.startsWith("https://", ignoreCase = true) ->
+                    "Неверный Base URL. Адрес должен начинаться с http:// или https://."
+                else -> null
+            }
+            if (baseError != null) {
+                onFinished(KeyCheckResult.Invalid("Ключ не подошёл. $baseError"))
+                return@launch
+            }
+            val models = try {
+                withContext(Dispatchers.IO) { openAiClient.verifyKey(normalized, baseUrl) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AiException) {
+                val result = when {
+                    e.isNetwork -> KeyCheckResult.NetworkError(
+                        "Нет связи. Проверьте интернет и Base URL в настройках.",
+                    )
+                    e.needsApiKey -> KeyCheckResult.Invalid(
+                        "Ключ не подошёл. Проверьте ключ альтернативного провайдера в настройках.",
+                    )
+                    else -> KeyCheckResult.Invalid(
+                        "Ключ не подошёл. ${e.message ?: "Проверьте ключ и Base URL в настройках."}",
+                    )
+                }
+                onFinished(result)
+                return@launch
+            } catch (_: Exception) {
+                onFinished(KeyCheckResult.NetworkError("Нет связи. Проверьте интернет и Base URL в настройках."))
+                return@launch
+            }
             val saved = try {
                 withContext(Dispatchers.IO) { keyStore.saveAltApiKey(normalized) }
                 true
@@ -373,11 +448,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Exception) {
                 false
             }
-            if (saved) {
-                _uiState.update { it.copy(hasAltApiKey = normalized.isNotBlank()) }
+            if (!saved) {
+                onFinished(KeyCheckResult.Invalid("Ключ верный, но сохранить его не удалось. Повторите попытку."))
+                return@launch
             }
-            onFinished(saved)
+            _uiState.update { state ->
+                state.copy(
+                    hasAltApiKey = true,
+                    altModels = if (models.isNotEmpty()) models else state.altModels,
+                    altModelsError = null,
+                )
+            }
+            onFinished(KeyCheckResult.Valid)
         }
+    }
+
+    /** Локальная проверка формата ключа Гигачат: строка Base64 без пробелов. */
+    private fun validateGigaChatKeyFormat(key: String): String? {
+        if (key.isEmpty()) return "Введите ключ API."
+        if (key.length < 16) return "Ключ слишком короткий. Скопируйте ключ целиком."
+        val padded = key + "=".repeat((4 - key.length % 4) % 4)
+        val decoded = try {
+            Base64.decode(padded, Base64.DEFAULT)
+        } catch (_: IllegalArgumentException) {
+            return "Неверный формат ключа. Ключ Гигачат должен быть строкой Base64 без пробелов и лишних символов."
+        }
+        if (decoded.size < 8) return "Ключ слишком короткий. Скопируйте ключ целиком."
+        return null
+    }
+
+    /** Локальная проверка формата ключа альтернативного провайдера. */
+    private fun validateAltKeyFormat(key: String): String? {
+        if (key.isEmpty()) return "Введите ключ API."
+        if (key.length < 8) return "Ключ слишком короткий. Скопируйте ключ целиком."
+        if (key.any { it.code !in 33..126 }) {
+            return "Ключ содержит недопустимые символы. Скопируйте его ещё раз."
+        }
+        return null
     }
 
     /** Сохраняет Base URL альтернативного провайдера. */
