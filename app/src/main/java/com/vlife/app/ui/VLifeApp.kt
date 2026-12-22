@@ -102,6 +102,11 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             },
             onOpenSettings = { navigate(ROUTE_SETTINGS) },
             onOpenChats = { navigate(ROUTE_CHATS) },
+            onRandomCharacter = {
+                viewModel.createRandomCharacter { id ->
+                    if (id != null) openCharacter(id)
+                }
+            },
         )
 
         ROUTE_CHATS -> ChatsScreen(
@@ -137,15 +142,7 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     availableModels = state.availableModels,
                     modelsLoading = state.modelsLoading,
                     modelsError = state.modelsError,
-                    provider = state.provider,
-                    altModel = state.altModel,
-                    altModels = state.altModels,
-                    altModelsLoading = state.altModelsLoading,
-                    altModelsError = state.altModelsError,
-                    onSelectProvider = { provider -> viewModel.selectProvider(provider) },
-                    onSaveAltModel = { model -> viewModel.saveAltModel(model) },
-                    onRefreshAltModels = { viewModel.refreshAltModels() },
-                    onSend = { text -> viewModel.sendMessage(character.id, text) },
+                    onSend = { text, imagePath -> viewModel.sendMessage(character.id, text, imagePath) },
                     onRetry = { viewModel.retry(character.id) },
                     onRegenerate = { viewModel.regenerate(character.id) },
                     onNewChat = {
@@ -305,12 +302,6 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
 
         ROUTE_SETTINGS -> SettingsScreen(
             hasApiKey = state.hasApiKey,
-            hasAltApiKey = state.hasAltApiKey,
-            altBaseUrl = state.altBaseUrl,
-            altModel = state.altModel,
-            altModels = state.altModels,
-            altModelsLoading = state.altModelsLoading,
-            altModelsError = state.altModelsError,
             selectedModel = state.selectedModel,
             availableModels = state.availableModels,
             modelsLoading = state.modelsLoading,
@@ -321,14 +312,8 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             onSaveKey = { key, onResult ->
                 viewModel.verifyAndSaveApiKey(key) { result -> onResult(result) }
             },
-            onSaveAltKey = { key, onResult ->
-                viewModel.verifyAndSaveAltApiKey(key) { result -> onResult(result) }
-            },
-            onSaveAltBaseUrl = { url -> viewModel.saveAltBaseUrl(url) },
-            onSaveAltModel = { model -> viewModel.saveAltModel(model) },
             onSelectModel = { model -> viewModel.selectModel(model) },
             onRefreshModels = { viewModel.refreshModels() },
-            onRefreshAltModels = { viewModel.refreshAltModels() },
             onMaxTokensChange = { tokens -> viewModel.selectMaxTokens(tokens) },
         )
     }

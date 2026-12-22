@@ -2,6 +2,9 @@ package com.vlife.app.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -66,9 +70,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -83,17 +89,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.vlife.app.R
 import com.vlife.app.data.AI_BADGE
-import com.vlife.app.data.AiProvider
 import com.vlife.app.data.Character
 import com.vlife.app.data.ChatError
+import com.vlife.app.data.ChatImageStore
 import com.vlife.app.data.ChatMessage
 import com.vlife.app.ui.components.CharacterAvatar
 import com.vlife.app.ui.components.ChatsDrawerContent
 import com.vlife.app.ui.components.ModelPickerDialog
-import com.vlife.app.ui.components.ProviderPickerDialog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun ChatScreen(
@@ -107,15 +116,7 @@ fun ChatScreen(
     availableModels: List<String>,
     modelsLoading: Boolean,
     modelsError: String?,
-    provider: AiProvider,
-    altModel: String,
-    altModels: List<String>,
-    altModelsLoading: Boolean,
-    altModelsError: String?,
-    onSelectProvider: (AiProvider) -> Unit,
-    onSaveAltModel: (String) -> Unit,
-    onRefreshAltModels: () -> Unit,
-    onSend: (String) -> Unit,
+    onSend: (String, String?) -> Unit,
     onRetry: () -> Unit,
     onRegenerate: () -> Unit,
     onNewChat: () -> Unit,
@@ -130,14 +131,26 @@ fun ChatScreen(
     onCreateCharacter: () -> Unit,
 ) {
     var draft by rememberSaveable(character.id) { mutableStateOf("") }
+    var pendingImage by rememberSaveable(character.id) { mutableStateOf<String?>(null) }
     var panelOpen by rememberSaveable(character.id) { mutableStateOf(false) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
-    var showProviderPicker by rememberSaveable { mutableStateOf(false) }
     val feedback = remember { mutableStateMapOf<Long, Int>() }
     val listState = rememberLazyListState()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val path = withContext(Dispatchers.IO) { ChatImageStore.importFromUri(context, uri) }
+                if (path != null) {
+                    pendingImage = path
+                } else {
+                    Toast.makeText(context, "Не удалось открыть изображение", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     val extraItems = (if (isSending) 1 else 0) + (if (error != null) 1 else 0)
     val totalItems = messages.size + extraItems
@@ -155,40 +168,26 @@ fun ChatScreen(
 
     val sendDraft = {
         val text = draft.trim()
-        if (text.isNotEmpty() && !isSending) {
-            onSend(text)
+        val image = pendingImage
+        if ((text.isNotEmpty() || image != null) && !isSending) {
+            onSend(text, image)
             draft = ""
+            pendingImage = null
         }
     }
 
     if (showModelPicker) {
-        val alt = provider == AiProvider.ALTERNATIVE
         ModelPickerDialog(
-            availableModels = if (alt) altModels else availableModels,
+            availableModels = availableModels,
             selectedModel = selectedModel,
-            loading = if (alt) altModelsLoading else modelsLoading,
-            error = if (alt) altModelsError else modelsError,
+            loading = modelsLoading,
+            error = modelsError,
             onSelect = { model ->
                 onSelectModel(model)
                 showModelPicker = false
             },
-            onRefresh = if (alt) onRefreshAltModels else onRefreshModels,
+            onRefresh = onRefreshModels,
             onDismiss = { showModelPicker = false },
-            provider = provider,
-            altModel = altModel,
-            onSelectAltModel = { model -> onSaveAltModel(model) },
-        )
-    }
-
-    if (showProviderPicker) {
-        ProviderPickerDialog(
-            selected = provider,
-            altModel = altModel,
-            onSelect = { choice ->
-                onSelectProvider(choice)
-                showProviderPicker = false
-            },
-            onDismiss = { showProviderPicker = false },
         )
     }
 
@@ -298,6 +297,16 @@ fun ChatScreen(
                 ChatInputBar(
                     draft = draft,
                     onDraftChange = { draft = it },
+                    pendingImage = pendingImage,
+                    onPickImage = {
+                        imagePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onRemoveImage = {
+                        ChatImageStore.delete(pendingImage)
+                        pendingImage = null
+                    },
                     isSending = isSending,
                     onSend = sendDraft,
                     onVoice = { Toast.makeText(context, "Голосовые сообщения пока недоступны", Toast.LENGTH_SHORT).show() },
@@ -326,8 +335,6 @@ fun ChatScreen(
                 CharacterPanel(
                     character = character,
                     selectedModel = selectedModel,
-                    provider = provider,
-                    altModel = altModel,
                     onNewChat = {
                         panelOpen = false
                         onNewChat()
@@ -349,14 +356,9 @@ fun ChatScreen(
                         onEdit()
                     },
                     onOpenModel = {
-                        if (provider == AiProvider.GIGACHAT) {
-                            onRefreshModels()
-                        } else {
-                            onRefreshAltModels()
-                        }
+                        onRefreshModels()
                         showModelPicker = true
                     },
-                    onOpenProvider = { showProviderPicker = true },
                     onClose = { panelOpen = false },
                 )
             }
@@ -434,12 +436,33 @@ private fun UserMessage(message: ChatMessage) {
             shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
             modifier = Modifier.widthIn(max = 300.dp),
         ) {
-            Text(
-                text = message.content,
-                style = MaterialTheme.typography.bodyMedium,
-                lineHeight = 21.sp,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-            )
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                if (message.imagePath.isNotBlank()) {
+                    val file = java.io.File(message.imagePath)
+                    if (file.exists()) {
+                        AsyncImage(
+                            model = file,
+                            contentDescription = "Изображение",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(220.dp)
+                                .heightIn(max = 280.dp)
+                                .clip(RoundedCornerShape(14.dp)),
+                        )
+                        if (message.content.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                }
+                if (message.content.isNotBlank()) {
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyMedium,
+                        lineHeight = 21.sp,
+                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -699,17 +722,50 @@ private fun ChatErrorCard(
 private fun ChatInputBar(
     draft: String,
     onDraftChange: (String) -> Unit,
+    pendingImage: String?,
+    onPickImage: () -> Unit,
+    onRemoveImage: () -> Unit,
     isSending: Boolean,
     onSend: () -> Unit,
     onVoice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val canSend = draft.isNotBlank() && !isSending
+    val canSend = (draft.isNotBlank() || pendingImage != null) && !isSending
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background),
     ) {
+        if (pendingImage != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 8.dp, top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val file = File(pendingImage)
+                if (file.exists()) {
+                    AsyncImage(
+                        model = file,
+                        contentDescription = "Прикреплённое изображение",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(12.dp)),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Изображение прикреплено",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onRemoveImage) {
+                    Text("Убрать")
+                }
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -769,6 +825,15 @@ private fun ChatInputBar(
                 }
             }
             Spacer(Modifier.width(8.dp))
+            CircleActionButton(contentDescription = "Картинка", onClick = onPickImage) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_image),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
             CircleActionButton(contentDescription = "Голос", onClick = onVoice) {
                 Icon(
                     painter = painterResource(R.drawable.ic_mic),
@@ -814,15 +879,12 @@ private fun CircleActionButton(
 private fun CharacterPanel(
     character: Character,
     selectedModel: String?,
-    provider: AiProvider,
-    altModel: String,
     onNewChat: () -> Unit,
     onHistory: () -> Unit,
     onLorebook: () -> Unit,
     onMemory: () -> Unit,
     onCustomize: () -> Unit,
     onOpenModel: () -> Unit,
-    onOpenProvider: () -> Unit,
     onClose: () -> Unit,
 ) {
     Surface(
@@ -923,17 +985,7 @@ private fun CharacterPanel(
                 value = if (character.memory.isNotBlank()) "заполнена" else null,
                 onClick = onMemory,
             )
-            PanelRow(icon = R.drawable.ic_tune, title = "Провайдер", value = provider.title, onClick = onOpenProvider)
-            PanelRow(
-                icon = R.drawable.ic_tune,
-                title = "Модель",
-                value = if (provider == AiProvider.ALTERNATIVE) {
-                    altModel.ifBlank { "не задана" }
-                } else {
-                    modelLabel(selectedModel)
-                },
-                onClick = onOpenModel,
-            )
+            PanelRow(icon = R.drawable.ic_tune, title = "Модель", value = modelLabel(selectedModel), onClick = onOpenModel)
             if (!character.isBuiltin) {
                 PanelRow(icon = R.drawable.ic_edit, title = "Настроить", value = null, onClick = onCustomize)
             }

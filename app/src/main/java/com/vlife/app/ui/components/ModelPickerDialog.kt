@@ -14,25 +14,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.vlife.app.data.AiProvider
 
 /**
- * Меню выбора модели. Для GigaChat — список моделей («Авто» берёт первую доступную),
- * для альтернативного провайдера — список моделей с сервера и ручной ввод.
+ * Меню выбора модели Гигачат. «Авто» берёт GigaChat-2-Lite, если она доступна.
  */
 @Composable
 fun ModelPickerDialog(
@@ -43,122 +36,7 @@ fun ModelPickerDialog(
     onSelect: (String?) -> Unit,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
-    provider: AiProvider = AiProvider.GIGACHAT,
-    altModel: String = "",
-    onSelectAltModel: ((String) -> Unit)? = null,
 ) {
-    if (provider == AiProvider.ALTERNATIVE && onSelectAltModel != null) {
-        var draft by remember(altModel) { mutableStateOf(altModel) }
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = {
-                Text(
-                    text = "Модель провайдера",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        text = "Выберите модель из списка сервера или введите имя вручную. " +
-                            "Если список не загрузился, проверьте Base URL и ключ API.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(10.dp))
-
-                    availableModels.forEach { model ->
-                        ModelRow(
-                            title = model,
-                            subtitle = null,
-                            selected = altModel == model,
-                            onClick = {
-                                onSelectAltModel(model)
-                                onDismiss()
-                            },
-                        )
-                    }
-
-                    if (loading) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = "Загружаю список моделей…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-
-                    if (!loading && availableModels.isEmpty() && error == null) {
-                        Text(
-                            text = "Список моделей не загружен. Нажмите «Обновить список» или введите модель вручную.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
-                    }
-
-                    if (error != null) {
-                        Text(
-                            text = error,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
-                    }
-
-                    TextButton(onClick = onRefresh, enabled = !loading) {
-                        Text("Обновить список")
-                    }
-
-                    Spacer(Modifier.height(4.dp))
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Имя модели вручную") },
-                        placeholder = { Text("mistral-small-latest, gpt-4o-mini, qwen2.5:7b") },
-                        singleLine = true,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onSelectAltModel(draft.trim())
-                        onDismiss()
-                    },
-                    enabled = draft.isNotBlank(),
-                ) {
-                    Text("Сохранить")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismiss) {
-                    Text("Закрыть")
-                }
-            },
-        )
-        return
-    }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -177,7 +55,7 @@ fun ModelPickerDialog(
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
-                    text = "Модель, которой отвечает персонаж. «Авто» берёт GigaChat-2-Lite, если она доступна: она быстрее и дешевле. Другие модели включайте только при необходимости.",
+                    text = "Модель, которой отвечает персонаж. «Авто» берёт GigaChat-2-Lite, если она доступна: она быстрее и дешевле. Другие модели включайте только при необходимости. Для изображений нужны GigaChat-2-Pro или GigaChat-2-Max: с ними приложение выберет их автоматически.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

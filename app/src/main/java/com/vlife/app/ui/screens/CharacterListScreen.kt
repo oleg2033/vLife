@@ -42,6 +42,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -54,8 +55,6 @@ import com.vlife.app.ui.components.BottomTab
 import com.vlife.app.ui.components.CharacterArt
 import com.vlife.app.ui.components.VLifeBottomBar
 
-private val HomeFilters = listOf("Все", "Готовые", "Мои")
-
 @Composable
 fun CharacterListScreen(
     characters: List<Character>,
@@ -65,25 +64,22 @@ fun CharacterListScreen(
     onEditCharacter: (Character) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenChats: () -> Unit,
+    onRandomCharacter: () -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var filter by rememberSaveable { mutableStateOf(0) }
 
-    val visible = remember(characters, query, filter) {
+    val visible = remember(characters, query) {
         val q = query.trim().lowercase()
-        characters.filter { character ->
-            val matchesFilter = when (filter) {
-                1 -> character.isBuiltin
-                2 -> !character.isBuiltin
-                else -> true
-            }
-            val matchesQuery = q.isEmpty() ||
+        if (q.isEmpty()) {
+            characters
+        } else {
+            characters.filter { character ->
                 character.name.lowercase().contains(q) ||
-                character.slogan.lowercase().contains(q) ||
-                character.description.lowercase().contains(q) ||
-                character.author.lowercase().contains(q)
-            matchesFilter && matchesQuery
+                    character.slogan.lowercase().contains(q) ||
+                    character.description.lowercase().contains(q) ||
+                    character.author.lowercase().contains(q)
+            }
         }
     }
 
@@ -173,24 +169,35 @@ fun CharacterListScreen(
                 }
             }
 
-            Row(
+            Surface(
+                onClick = onRandomCharacter,
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                HomeFilters.forEachIndexed { index, label ->
-                    Surface(
-                        onClick = { filter = index },
-                        shape = RoundedCornerShape(50),
-                        color = if (filter == index) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = if (filter == index) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant,
-                    ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "🎲",
+                        fontSize = 30.sp,
+                        modifier = Modifier.padding(end = 14.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            text = "Случайный персонаж",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = "Всё живое: от микроба до дракона. Каждый раз новый герой.",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(end = 8.dp),
                         )
                     }
                 }
@@ -212,16 +219,16 @@ fun CharacterListScreen(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        text = if (filter == 2 && query.isBlank()) "У вас пока нет своих персонажей" else "Ничего не найдено",
+                        text = if (query.isBlank()) "Персонажей пока нет" else "Ничего не найдено",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = if (filter == 2 && query.isBlank()) {
-                            "Нажмите «+» внизу, чтобы создать персонажа. Данные можно вставить из JSON-файла на экране редактирования."
+                        text = if (query.isBlank()) {
+                            "Нажмите «Случайный персонаж» выше — приложение придумает героя само. Или нажмите «+» внизу, чтобы создать своего."
                         } else {
-                            "Попробуйте изменить запрос или выбрать другую вкладку."
+                            "Попробуйте изменить запрос."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -243,40 +250,38 @@ fun CharacterListScreen(
                             onEdit = { onEditCharacter(character) },
                         )
                     }
-                    if (visible.none { !it.isBuiltin } && filter != 1) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(modifier = Modifier.padding(18.dp)) {
-                                    Text(
-                                        text = "Свои персонажи",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = "Нажмите «+» внизу панели. Создайте персонажа вручную или загрузите данные из JSON-файла на экране редактирования.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Spacer(Modifier.height(10.dp))
-                                    Surface(
-                                        onClick = onAddCharacter,
-                                        shape = RoundedCornerShape(50),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(18.dp)) {
+                                Text(
+                                    text = "Свой персонаж",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Нажмите «+» внизу панели. Создайте персонажа вручную или загрузите данные из JSON-файла на экране редактирования.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Surface(
+                                    onClick = onAddCharacter,
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Создать персонажа", style = MaterialTheme.typography.labelLarge)
-                                        }
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Создать персонажа", style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                             }

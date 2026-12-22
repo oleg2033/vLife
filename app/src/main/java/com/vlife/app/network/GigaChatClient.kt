@@ -11,13 +11,16 @@ import com.vlife.app.data.memorySummaryUserPrompt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -63,10 +66,14 @@ class GigaChatClient(context: Context) : AiClient {
     @Volatile
     private var cachedModel: String? = null
 
+    @Volatile
+    private var cachedVisionModel: String? = null
+
     fun invalidateToken() {
         cachedToken = null
         cachedForKey = null
         cachedModel = null
+        cachedVisionModel = null
     }
 
     /**
@@ -82,8 +89,72 @@ class GigaChatClient(context: Context) : AiClient {
         baseUrl: String?,
     ): ChatResult = withContext(Dispatchers.IO) {
         val key = requireKey(apiKey)
-        val requestMessages = buildRequestMessages(systemPrompt, history)
-        complete(key, requestMessages, model, maxTokens)
+        val prepared = buildRequestMessages(systemPrompt, history)
+        complete(key, prepared.messages, model, maxTokens, hasImage = prepared.hasImage)
+    }
+
+    /**
+     * Загружает изображение в хранилище файлов Гигачат и возвращает его идентификатор.
+     * Идентификатор затем передаётся в массиве attachments сообщения.
+     */
+    suspend fun uploadImage(apiKey: String, filePath: String): String = withContext(Dispatchers.IO) {
+        val key = requireKey(apiKey)
+        val file = File(filePath)
+        if (!file.exists()) {
+            throw GigaChatException("Не удалось найти изображение на устройстве. Прикрепите его ещё раз.")
+        }
+        if (file.length() > MAX_IMAGE_BYTES) {
+            throw GigaChatException("Изображение слишком большое. Выберите фото поменьше (до 15 МБ).")
+        }
+        var token = getAccessToken(key, forceRefresh = false)
+        var response = try {
+            executeUpload(token, file)
+        } catch (e: IOException) {
+            throw mapNetworkError(e)
+        }
+        if (response.code == 401) {
+            response.close()
+            invalidateToken()
+            token = getAccessToken(key, forceRefresh = true)
+            response = try {
+                executeUpload(token, file)
+            } catch (e: IOException) {
+                throw mapNetworkError(e)
+            }
+        }
+        response.use { result ->
+            val rawBody = result.body?.string().orEmpty()
+            if (!result.isSuccessful) {
+                throw GigaChatException(
+                    mapFileHttpError(result.code),
+                    needsApiKey = result.code == 401 || result.code == 403,
+                )
+            }
+            val id = try {
+                JSONObject(rawBody).optString("id")
+            } catch (_: JSONException) {
+                ""
+            }
+            if (id.isBlank()) {
+                throw GigaChatException("Гигачат не принял изображение. Попробуйте другое фото.")
+            }
+            return@withContext id
+        }
+    }
+
+    private fun executeUpload(token: String, file: File): Response {
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("purpose", "general")
+            .addFormDataPart("file", file.name, file.asRequestBody("image/jpeg".toMediaType()))
+            .build()
+        val request = Request.Builder()
+            .url(FILES_URL)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .post(body)
+            .build()
+        return httpClient.newCall(request).execute()
     }
 
     /**
@@ -130,10 +201,16 @@ class GigaChatClient(context: Context) : AiClient {
         model: String?,
         maxTokens: Int,
         logLabel: String = "chat",
+        hasImage: Boolean = false,
     ): ChatResult {
         val requestedModel = model?.trim()?.takeIf { it.isNotEmpty() }
         var token = getAccessToken(key, forceRefresh = false)
-        var chosenModel = requestedModel ?: resolveModel(token)
+        var chosenModel = when {
+            requestedModel == null && hasImage -> resolveVisionModel(token)
+            requestedModel != null && hasImage && !supportsVision(requestedModel) -> resolveVisionModel(token)
+            requestedModel != null -> requestedModel
+            else -> resolveModel(token)
+        }
 
         var response = try {
             executeChat(token, chosenModel, requestMessages, maxTokens)
@@ -146,7 +223,12 @@ class GigaChatClient(context: Context) : AiClient {
             response.close()
             invalidateToken()
             token = getAccessToken(key, forceRefresh = true)
-            chosenModel = requestedModel ?: resolveModel(token)
+            chosenModel = when {
+                requestedModel == null && hasImage -> resolveVisionModel(token)
+                requestedModel != null && hasImage && !supportsVision(requestedModel) -> resolveVisionModel(token)
+                requestedModel != null -> requestedModel
+                else -> resolveModel(token)
+            }
             response = try {
                 executeChat(token, chosenModel, requestMessages, maxTokens)
             } catch (e: IOException) {
@@ -337,6 +419,34 @@ class GigaChatClient(context: Context) : AiClient {
         return ids.firstOrNull()
     }
 
+    /** Модель, которая умеет анализировать изображения (Pro, Max и новее). */
+    private fun resolveVisionModel(token: String): String {
+        cachedVisionModel?.let { return it }
+        val request = Request.Builder()
+            .url(MODELS_URL)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        val fromApi = try {
+            httpClient.newCall(request).execute().use { result ->
+                if (!result.isSuccessful) return@use null
+                val ids = parseModelIds(result.body?.string().orEmpty())
+                PREFERRED_VISION_MODELS.firstOrNull { it in ids }
+            }
+        } catch (_: IOException) {
+            null
+        }
+        val chosen = fromApi ?: DEFAULT_VISION_MODEL
+        cachedVisionModel = chosen
+        return chosen
+    }
+
+    private fun supportsVision(model: String): Boolean {
+        val lower = model.lowercase()
+        return VISION_MARKERS.any { lower.contains(it) }
+    }
+
     private fun executeChat(token: String, model: String, messages: JSONArray, maxTokens: Int): Response {
         val payload = JSONObject()
             .put("model", model)
@@ -355,21 +465,37 @@ class GigaChatClient(context: Context) : AiClient {
         return httpClient.newCall(request).execute()
     }
 
-    private fun buildRequestMessages(systemPrompt: String, history: List<ChatMessage>): JSONArray {
+    private data class PreparedMessages(val messages: JSONArray, val hasImage: Boolean)
+
+    private fun buildRequestMessages(systemPrompt: String, history: List<ChatMessage>): PreparedMessages {
         val messages = JSONArray()
         messages.put(
             JSONObject()
                 .put("role", "system")
                 .put("content", systemPrompt.trim()),
         )
-        history.takeLast(MAX_HISTORY_MESSAGES).forEach { message ->
-            messages.put(
-                JSONObject()
-                    .put("role", message.role)
-                    .put("content", message.content),
-            )
+        val recent = history.takeLast(MAX_HISTORY_MESSAGES)
+        // Гигачат принимает не больше 10 изображений на запрос: берём самые свежие.
+        val attachedIds = recent
+            .mapNotNull { it.imageFileId.takeIf { id -> id.isNotBlank() } }
+            .takeLast(MAX_IMAGES_PER_REQUEST)
+            .toSet()
+        var hasImage = false
+        recent.forEach { message ->
+            val json = JSONObject()
+                .put("role", message.role)
+                .put("content", message.content)
+            val fileId = message.imageFileId.takeIf { it.isNotBlank() && it in attachedIds }
+            if (fileId != null && message.role == "user") {
+                if (message.content.isBlank()) {
+                    json.put("content", "Посмотри на это изображение.")
+                }
+                json.put("attachments", JSONArray().put(fileId))
+                hasImage = true
+            }
+            messages.put(json)
         }
-        return messages
+        return PreparedMessages(messages, hasImage)
     }
 
     private fun parseChatResponse(rawBody: String): ChatResult {
@@ -408,8 +534,20 @@ class GigaChatClient(context: Context) : AiClient {
         }
     }
 
+    private fun mapFileHttpError(code: Int): String = when (code) {
+        400 -> "Гигачат отклонил изображение. Попробуйте другое фото."
+        401 -> "Доступ к Гигачат не подтверждён. Проверьте ключ API в настройках."
+        403 -> "Доступ к Гигачат запрещён. Проверьте, что ключ API активен и у тарифа есть доступ."
+        413 -> "Изображение слишком большое. Выберите фото поменьше."
+        415 -> "Гигачат не поддерживает этот формат изображения. Попробуйте JPG или PNG."
+        429 -> "Слишком много запросов к Гигачат. Подождите немного и повторите."
+        in 500..599 -> "Сервис Гигачат временно недоступен. Повторите попытку позже."
+        else -> "Не удалось загрузить изображение (код $code). Повторите попытку."
+    }
+
     private fun mapChatHttpError(code: Int): String = when (code) {
-        400 -> "Гигачат отклонил запрос. Проверьте ключ API и попробуйте ещё раз."
+        400 -> "Гигачат отклонил запрос. Проверьте ключ API и попробуйте ещё раз. " +
+            "Если вы отправили изображение, выберите модель GigaChat-2-Pro или GigaChat-2-Max."
         401 -> "Доступ к Гигачат не подтверждён. Проверьте ключ API в настройках."
         403 -> "Доступ к Гигачат запрещён. Проверьте, что ключ API активен и у тарифа есть доступ."
         404 -> "Гигачат не нашёл выбранную модель. Выберите другую модель в меню «…» в чате."
@@ -526,6 +664,7 @@ class GigaChatClient(context: Context) : AiClient {
         const val OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
         const val CHAT_URL = "https://api.giga.chat/v1/chat/completions"
         const val MODELS_URL = "https://api.giga.chat/v1/models"
+        const val FILES_URL = "https://api.giga.chat/v1/files"
         const val SCOPE = "GIGACHAT_API_PERS"
         const val DEFAULT_MODEL = "GigaChat-2-Lite"
         const val DEFAULT_MAX_TOKENS = 700
@@ -543,6 +682,18 @@ class GigaChatClient(context: Context) : AiClient {
             "GigaChat-2-Max",
             "GigaChat-3-Ultra",
         )
+
+        // Модели с анализом изображений: сначала Max, затем Pro и новые.
+        private val PREFERRED_VISION_MODELS = listOf(
+            "GigaChat-2-Max",
+            "GigaChat-2-Pro",
+            "GigaChat-3-Ultra",
+            "GigaChat-3.5-Omni-435B-A28B",
+        )
+        private const val DEFAULT_VISION_MODEL = "GigaChat-2-Max"
+        private val VISION_MARKERS = listOf("max", "pro", "ultra", "omni", "vision")
+        private const val MAX_IMAGES_PER_REQUEST = 10
+        private const val MAX_IMAGE_BYTES = 15L * 1024L * 1024L
 
         private const val MAX_HISTORY_MESSAGES = 20
         private const val TOKEN_REFRESH_MARGIN_MS = 60_000L

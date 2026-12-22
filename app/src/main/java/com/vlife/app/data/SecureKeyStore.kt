@@ -25,14 +25,6 @@ class SecureKeyStore(context: Context) {
         prefs.edit().putString(KEY_API, key).apply()
     }
 
-    fun getAltApiKey(): String = prefs.getString(KEY_ALT_API, "").orEmpty()
-
-    fun hasAltApiKey(): Boolean = getAltApiKey().isNotBlank()
-
-    fun saveAltApiKey(key: String) {
-        prefs.edit().putString(KEY_ALT_API, key).apply()
-    }
-
     @Suppress("DEPRECATION")
     private fun createPrefs(): SharedPreferences {
         return try {
@@ -62,6 +54,5 @@ class SecureKeyStore(context: Context) {
     companion object {
         private const val FILE_NAME = "vlife_secure_prefs"
         private const val KEY_API = "gigachat_api_key"
-        private const val KEY_ALT_API = "alternative_api_key"
     }
 }

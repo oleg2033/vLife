@@ -67,12 +67,6 @@ private enum class KeyStatus { IDLE, CHECKING, VALID, INVALID, NO_CONNECTION }
 @Composable
 fun SettingsScreen(
     hasApiKey: Boolean,
-    hasAltApiKey: Boolean,
-    altBaseUrl: String,
-    altModel: String,
-    altModels: List<String>,
-    altModelsLoading: Boolean,
-    altModelsError: String?,
     selectedModel: String?,
     availableModels: List<String>,
     modelsLoading: Boolean,
@@ -81,25 +75,15 @@ fun SettingsScreen(
     lastUsage: TokenUsage?,
     onBack: () -> Unit,
     onSaveKey: (String, (KeyCheckResult) -> Unit) -> Unit,
-    onSaveAltKey: (String, (KeyCheckResult) -> Unit) -> Unit,
-    onSaveAltBaseUrl: (String) -> Unit,
-    onSaveAltModel: (String) -> Unit,
     onSelectModel: (String?) -> Unit,
     onRefreshModels: () -> Unit,
-    onRefreshAltModels: () -> Unit,
     onMaxTokensChange: (Int) -> Unit,
 ) {
     var key by rememberSaveable { mutableStateOf("") }
     var visible by rememberSaveable { mutableStateOf(false) }
     var keyStatus by rememberSaveable { mutableStateOf(KeyStatus.IDLE) }
     var keyMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    var altKey by rememberSaveable { mutableStateOf("") }
-    var altVisible by rememberSaveable { mutableStateOf(false) }
-    var altKeyStatus by rememberSaveable { mutableStateOf(KeyStatus.IDLE) }
-    var altKeyMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    var altBaseUrlDraft by rememberSaveable { mutableStateOf(altBaseUrl) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
-    var showAltModelPicker by rememberSaveable { mutableStateOf(false) }
     var maxTokensDraft by remember(maxTokens) { mutableFloatStateOf(maxTokens.toFloat()) }
 
     val uriHandler = LocalUriHandler.current
@@ -142,43 +126,6 @@ fun SettingsScreen(
         }
     }
 
-    val submitAltKey: () -> Unit = {
-        when {
-            altKeyStatus == KeyStatus.CHECKING -> Unit
-            altKey.isBlank() -> {
-                altKeyStatus = KeyStatus.INVALID
-                altKeyMessage = if (hasAltApiKey) {
-                    "Введите новый ключ, чтобы заменить сохранённый."
-                } else {
-                    "Введите ключ API."
-                }
-            }
-            else -> {
-                focusManager.clearFocus()
-                altKeyStatus = KeyStatus.CHECKING
-                altKeyMessage = null
-                onSaveAltKey(altKey) { result ->
-                    when (result) {
-                        is KeyCheckResult.Valid -> {
-                            altKey = ""
-                            altVisible = false
-                            altKeyStatus = KeyStatus.VALID
-                            altKeyMessage = null
-                        }
-                        is KeyCheckResult.Invalid -> {
-                            altKeyStatus = KeyStatus.INVALID
-                            altKeyMessage = result.message
-                        }
-                        is KeyCheckResult.NetworkError -> {
-                            altKeyStatus = KeyStatus.NO_CONNECTION
-                            altKeyMessage = result.message
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     if (showModelPicker) {
         ModelPickerDialog(
             availableModels = availableModels,
@@ -191,21 +138,6 @@ fun SettingsScreen(
             },
             onRefresh = onRefreshModels,
             onDismiss = { showModelPicker = false },
-        )
-    }
-
-    if (showAltModelPicker) {
-        ModelPickerDialog(
-            availableModels = altModels,
-            selectedModel = null,
-            loading = altModelsLoading,
-            error = altModelsError,
-            onSelect = {},
-            onRefresh = onRefreshAltModels,
-            onDismiss = { showAltModelPicker = false },
-            provider = com.vlife.app.data.AiProvider.ALTERNATIVE,
-            altModel = altModel,
-            onSelectAltModel = { model -> onSaveAltModel(model) },
         )
     }
 
@@ -388,203 +320,6 @@ fun SettingsScreen(
             )
 
             Spacer(Modifier.height(4.dp))
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    Text(
-                        text = "Альтернативный провайдер",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "OpenAI-совместимый сервер: Mistral, OpenRouter, Ollama и другие. " +
-                            "Приложение отправляет запрос на адрес <Base URL>/chat/completions. " +
-                            "Провайдер выбирается в чате: панель персонажа → «Провайдер».",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(9.dp)
-                        .background(
-                            color = if (hasAltApiKey) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
-                            shape = CircleShape,
-                        )
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = if (hasAltApiKey) {
-                        "Ключ альтернативного провайдера сохранён на устройстве"
-                    } else {
-                        "Ключ альтернативного провайдера пока не сохранён"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (hasAltApiKey) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            OutlinedTextField(
-                value = altKey,
-                onValueChange = {
-                    altKey = it
-                    if (altKeyStatus != KeyStatus.IDLE) {
-                        altKeyStatus = KeyStatus.IDLE
-                        altKeyMessage = null
-                    }
-                },
-                enabled = altKeyStatus != KeyStatus.CHECKING,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Ключ API (альтернативный провайдер)") },
-                placeholder = {
-                    Text(
-                        if (hasAltApiKey) {
-                            "Ключ сохранён. Введите новый, чтобы заменить"
-                        } else {
-                            "Вставьте ключ API провайдера"
-                        }
-                    )
-                },
-                singleLine = true,
-                isError = altKeyStatus == KeyStatus.INVALID || altKeyStatus == KeyStatus.NO_CONNECTION,
-                visualTransformation = if (altVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Done,
-                ),
-                keyboardActions = KeyboardActions(onDone = { submitAltKey() }),
-                trailingIcon = {
-                    TextButton(onClick = { altVisible = !altVisible }) {
-                        Text(if (altVisible) "Скрыть" else "Показать")
-                    }
-                },
-                supportingText = {
-                    val status = altKeyStatus
-                    val text = when (status) {
-                        KeyStatus.CHECKING -> "Проверяем…"
-                        KeyStatus.VALID -> "Ключ действителен."
-                        KeyStatus.INVALID, KeyStatus.NO_CONNECTION -> altKeyMessage ?: "Ключ не подошёл."
-                        KeyStatus.IDLE -> altKeyMessage ?: when {
-                            hasAltApiKey -> "Хранится в зашифрованном виде. Введите новый ключ, только чтобы заменить старый."
-                            else -> "Ключ проверяется запросом <Base URL>/models до сохранения и хранится в зашифрованном виде."
-                        }
-                    }
-                    val color = when (status) {
-                        KeyStatus.VALID -> MaterialTheme.colorScheme.secondary
-                        KeyStatus.INVALID, KeyStatus.NO_CONNECTION -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Text(text = text, color = color)
-                },
-                shape = RoundedCornerShape(16.dp),
-            )
-
-            Button(
-                onClick = { submitAltKey() },
-                enabled = altKeyStatus != KeyStatus.CHECKING,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(50),
-            ) {
-                if (altKeyStatus == KeyStatus.CHECKING) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp,
-                        color = LocalContentColor.current,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Проверяем…",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                } else {
-                    Text(
-                        text = "Проверить и сохранить",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = altBaseUrlDraft,
-                onValueChange = {
-                    altBaseUrlDraft = it
-                    onSaveAltBaseUrl(it)
-                },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Base URL") },
-                placeholder = { Text("https://api.mistral.ai/v1") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
-                    imeAction = ImeAction.Next,
-                ),
-                supportingText = {
-                    Text("Примеры: https://api.mistral.ai/v1, https://openrouter.ai/api/v1, http://192.168.1.10:11434/v1 (Ollama).")
-                },
-                shape = RoundedCornerShape(16.dp),
-            )
-
-            Text(
-                text = "Модель альтернативного провайдера",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 4.dp),
-            )
-            Surface(
-                onClick = {
-                    onRefreshAltModels()
-                    showAltModelPicker = true
-                },
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Модель",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = altModel.ifBlank { "Не выбрана — нажмите, чтобы выбрать" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Text(
-                text = "Список моделей загружается с сервера по адресу <Base URL>/models. Если список пуст, модель можно ввести вручную.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-
-            Spacer(Modifier.height(4.dp))
             Text(
                 text = "Модель ответов Гигачат",
                 style = MaterialTheme.typography.labelLarge,
@@ -704,7 +439,7 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Провайдер возвращает число токенов вместе с каждым ответом. Оно также пишется в лог приложения.",
+                        text = "Гигачат возвращает число токенов вместе с каждым ответом. Оно также пишется в лог приложения.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

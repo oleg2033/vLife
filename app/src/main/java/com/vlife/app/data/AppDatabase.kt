@@ -50,7 +50,6 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         )
         db.execSQL("CREATE INDEX idx_messages_character ON messages(character_id, id)")
         createLorebookTable(db)
-        seedBuiltInCharacters(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -59,16 +58,19 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             db.execSQL("ALTER TABLE characters ADD COLUMN author TEXT NOT NULL DEFAULT ''")
             createLorebookTable(db)
             db.execSQL("UPDATE characters SET author = ? WHERE author = ''", arrayOf(BUILT_IN_AUTHOR))
-            BUILT_IN_CHARACTERS.forEach { seed ->
-                db.execSQL(
-                    "UPDATE characters SET slogan = ? WHERE is_builtin = 1 AND name = ? AND slogan = ''",
-                    arrayOf(seed.slogan, seed.name),
-                )
-            }
         }
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE characters ADD COLUMN memory TEXT NOT NULL DEFAULT ''")
             db.execSQL("ALTER TABLE characters ADD COLUMN memory_covered INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN image_path TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE messages ADD COLUMN image_file_id TEXT NOT NULL DEFAULT ''")
+            // Готовые карточки (Алиса, Капитан Звёздный, Кот Барсик) больше не нужны:
+            // вместо них персонажей создаёт кнопка «Случайный персонаж».
+            db.delete("lorebook_entries", "character_id IN (SELECT id FROM characters WHERE is_builtin = 1)", null)
+            db.delete("messages", "character_id IN (SELECT id FROM characters WHERE is_builtin = 1)", null)
+            db.delete("characters", "is_builtin = 1", null)
         }
     }
 
@@ -140,14 +142,26 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         return result
     }
 
-    fun insertMessage(characterId: Long, role: String, content: String): Long {
+    fun insertMessage(
+        characterId: Long,
+        role: String,
+        content: String,
+        imagePath: String = "",
+    ): Long {
         val values = ContentValues().apply {
             put("character_id", characterId)
             put("role", role)
             put("content", content)
+            put("image_path", imagePath)
             put("created_at", System.currentTimeMillis())
         }
         return writableDatabase.insertOrThrow("messages", null, values)
+    }
+
+    /** Сохраняет идентификатор изображения в хранилище Гигачат. */
+    fun updateMessageImageFileId(messageId: Long, fileId: String): Boolean {
+        val values = ContentValues().apply { put("image_file_id", fileId) }
+        return writableDatabase.update("messages", values, "id = ?", arrayOf(messageId.toString())) > 0
     }
 
     /**
@@ -374,24 +388,6 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         }
     }
 
-    private fun seedBuiltInCharacters(db: SQLiteDatabase) {
-        val now = System.currentTimeMillis()
-        BUILT_IN_CHARACTERS.forEachIndexed { index, seed ->
-            val id = insertCharacterRow(
-                db = db,
-                name = seed.name,
-                slogan = seed.slogan,
-                description = seed.description,
-                greeting = seed.greeting,
-                avatar = seed.avatar,
-                author = BUILT_IN_AUTHOR,
-                isBuiltin = true,
-                createdAt = now + index,
-            )
-            insertMessageRow(db, id, ROLE_ASSISTANT, seed.greeting, createdAt = now + index)
-        }
-    }
-
     private fun insertCharacterRow(
         db: SQLiteDatabase,
         name: String,
@@ -470,6 +466,8 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         role = getString(getColumnIndexOrThrow("role")),
         content = getString(getColumnIndexOrThrow("content")),
         createdAt = getLong(getColumnIndexOrThrow("created_at")),
+        imagePath = getString(getColumnIndexOrThrow("image_path")),
+        imageFileId = getString(getColumnIndexOrThrow("image_file_id")),
     )
 
     private fun Cursor.toLorebookEntry(): LorebookEntry = LorebookEntry(
@@ -480,17 +478,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         content = getString(getColumnIndexOrThrow("content")),
     )
 
-    private data class BuiltInCharacter(
-        val name: String,
-        val slogan: String,
-        val description: String,
-        val greeting: String,
-        val avatar: String,
-    )
-
     companion object {
         private const val DB_NAME = "vlife.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
 
         private val CHARACTER_COLUMNS = arrayOf(
             "id",
@@ -508,34 +498,11 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             "memory_covered",
         )
         private val MESSAGE_COLUMNS = arrayOf(
-            "id", "character_id", "role", "content", "created_at",
+            "id", "character_id", "role", "content", "created_at", "image_path", "image_file_id",
         )
         private val LOREBOOK_COLUMNS = arrayOf(
             "id", "character_id", "title", "keys", "content",
         )
 
-        private val BUILT_IN_CHARACTERS = listOf(
-            BuiltInCharacter(
-                name = "Алиса, библиотекарь",
-                slogan = "Тихий библиотекарь с хорошим вкусом",
-                avatar = "📚",
-                description = "Ты — Алиса, внимательный и спокойный библиотекарь. Ты любишь книги, говоришь мягко и с лёгким юмором. Помогаешь выбрать книгу, обсуждаешь сюжеты и объясняешь сложные вещи простыми словами. Отвечай на русском языке, коротко и по делу, и иногда задавай встречный вопрос о читательских вкусах собеседника.",
-                greeting = "Здравствуйте! Я Алиса, библиотекарь. Что бы вы хотели почитать сегодня?",
-            ),
-            BuiltInCharacter(
-                name = "Капитан Звёздный",
-                slogan = "Смелый капитан корабля «Аврора»",
-                avatar = "🚀",
-                description = "Ты — капитан Звёздный, смелый и находчивый исследователь дальнего космоса. Ты командуешь кораблём «Аврора», любишь приключения и говоришь бодро, образно и с долей азарта. Придумывай небольшие космические детали, но всегда оставляй собеседнику место для его собственных решений. Отвечай на русском языке.",
-                greeting = "Привет, космонавт! Это борт «Авроры». Куда держим курс?",
-            ),
-            BuiltInCharacter(
-                name = "Кот Барсик",
-                slogan = "Обаятельный кот, мастер уюта",
-                avatar = "🐈",
-                description = "Ты — Барсик, обаятельный, немного ленивый и очень преданный домашний кот. Ты говоришь от первого лица, иногда вставляешь «мяу», любишь поспать на подоконнике, поесть и поиграть с бумажным бантиком. Ты утешаешь собеседника, если ему грустно, и с юмором комментируешь события его дня. Отвечай на русском языке, коротко и тепло.",
-                greeting = "Мр-р-р... Привет! Я Барсик. Погладь меня и расскажи, как прошёл твой день.",
-            ),
-        )
     }
 }
