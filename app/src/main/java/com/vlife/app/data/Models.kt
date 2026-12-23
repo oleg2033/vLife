@@ -76,6 +76,8 @@ data class ChatMessage(
     val imagePath: String = "",
     /** Идентификатор изображения в хранилище файлов Гигачат. */
     val imageFileId: String = "",
+    /** Сообщение закреплено пользователем. */
+    val pinned: Boolean = false,
 ) {
     val isUser: Boolean get() = role == ROLE_USER
 }

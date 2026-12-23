@@ -1,0 +1,244 @@
+package com.vlife.app.data
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
+import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.File
+
+/** Сообщение в резервной копии истории. */
+data class BackupMessage(
+    val role: String,
+    val content: String,
+    val createdAt: Long,
+    val pinned: Boolean,
+)
+
+/** Персонаж со всей перепиской и Lorebook в резервной копии истории. */
+data class BackupCharacter(
+    val name: String,
+    val slogan: String,
+    val description: String,
+    val greeting: String,
+    val avatar: String,
+    val author: String,
+    val memory: String,
+    val memoryCovered: Int,
+    val lorebook: List<LorebookEntryDraft>,
+    val messages: List<BackupMessage>,
+)
+
+data class ImportSummary(
+    val added: Int,
+    val updated: Int,
+)
+
+/**
+ * Сохраняет и загружает историю всех чатов в файл
+ * /storage/emulated/0/Download/vLife/vlife-history.json.
+ * Формат — читаемый JSON: персонажи, их сообщения, память и Lorebook.
+ * Изображения (фото в сообщениях и аватары-фото) в файл не входят.
+ */
+object HistoryBackup {
+
+    const val FORMAT = "vlife-history"
+    const val VERSION = 1
+    const val FILE_NAME = "vlife-history.json"
+
+    fun backupDir(): File =
+        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "vLife")
+
+    fun backupFile(): File = File(backupDir(), FILE_NAME)
+
+    /** Есть ли у приложения доступ к папке загрузок. */
+    fun hasAccess(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+
+    /** Сохраняет всю историю в Download/vLife/vlife-history.json. */
+    fun save(context: Context, db: AppDatabase): Result<File> = runCatching {
+        if (!hasAccess(context)) {
+            throw IllegalStateException("Нет доступа к папке Download. Разрешите доступ к памяти.")
+        }
+        val dir = backupDir()
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw IllegalStateException("Не удалось создать папку ${dir.absolutePath}.")
+        }
+        val root = buildJson(db)
+        val file = backupFile()
+        val temp = File(dir, "$FILE_NAME.tmp")
+        temp.writeText(root.toString(2), Charsets.UTF_8)
+        if (file.exists() && !file.delete()) {
+            temp.delete()
+            throw IllegalStateException("Не удалось перезаписать файл истории.")
+        }
+        if (!temp.renameTo(file)) {
+            temp.copyTo(file, overwrite = true)
+            temp.delete()
+        }
+        file
+    }
+
+    /** Читает Download/vLife/vlife-history.json и добавляет историю в базу. */
+    fun load(context: Context, db: AppDatabase): Result<ImportSummary> = runCatching {
+        if (!hasAccess(context)) {
+            throw IllegalStateException("Нет доступа к папке Download. Разрешите доступ к памяти.")
+        }
+        val file = backupFile()
+        if (!file.exists()) {
+            throw IllegalStateException(
+                "Файл истории не найден: ${file.absolutePath}. Сначала сохраните историю.",
+            )
+        }
+        val characters = parse(file.readText(Charsets.UTF_8))
+        if (characters.isEmpty()) {
+            throw IllegalStateException("В файле истории нет персонажей.")
+        }
+        var added = 0
+        var updated = 0
+        characters.forEach { character ->
+            when (db.importCharacterBackup(character)) {
+                0 -> added++
+                1 -> updated++
+            }
+        }
+        if (added == 0 && updated == 0) {
+            throw IllegalStateException("Не удалось загрузить историю из файла.")
+        }
+        ImportSummary(added = added, updated = updated)
+    }
+
+    private fun buildJson(db: AppDatabase): JSONObject {
+        val root = JSONObject()
+        root.put("format", FORMAT)
+        root.put("version", VERSION)
+        root.put("exportedAt", System.currentTimeMillis())
+        val charactersArray = JSONArray()
+        db.getCharacters().forEach { character ->
+            val characterObj = JSONObject()
+            characterObj.put("name", character.name)
+            characterObj.put("slogan", character.slogan)
+            characterObj.put("description", character.description)
+            characterObj.put("greeting", character.greeting)
+            characterObj.put("avatar", if (AvatarStore.isLocalPath(character.avatar)) "✨" else character.avatar)
+            characterObj.put("author", character.author)
+            characterObj.put("memory", character.memory)
+            characterObj.put("memoryCovered", character.memoryCovered)
+
+            val lorebookArray = JSONArray()
+            db.getLorebook(character.id).forEach { entry ->
+                val entryObj = JSONObject()
+                entryObj.put("title", entry.title)
+                entryObj.put("keys", JSONArray(entry.keys))
+                entryObj.put("content", entry.content)
+                lorebookArray.put(entryObj)
+            }
+            characterObj.put("lorebook", lorebookArray)
+
+            val messagesArray = JSONArray()
+            db.getMessages(character.id).forEach { message ->
+                val messageObj = JSONObject()
+                messageObj.put("role", message.role)
+                messageObj.put("content", message.content)
+                messageObj.put("createdAt", message.createdAt)
+                messageObj.put("pinned", message.pinned)
+                messagesArray.put(messageObj)
+            }
+            characterObj.put("messages", messagesArray)
+            charactersArray.put(characterObj)
+        }
+        root.put("characters", charactersArray)
+        return root
+    }
+
+    private fun parse(raw: String): List<BackupCharacter> {
+        val text = raw.trim().removePrefix("\uFEFF")
+        if (text.isEmpty()) throw IllegalStateException("Файл истории пустой.")
+        val root = try {
+            if (text.startsWith("[")) JSONArray(text) else JSONObject(text)
+        } catch (_: JSONException) {
+            throw IllegalStateException("Не удалось разобрать файл истории. Проверьте, что это JSON.")
+        }
+        val charactersArray: JSONArray = when (root) {
+            is JSONArray -> root
+            is JSONObject -> {
+                val format = root.optString("format")
+                if (format.isNotEmpty() && format != FORMAT) {
+                    throw IllegalStateException("Этот файл не похож на историю vLife.")
+                }
+                root.optJSONArray("characters")
+                    ?: throw IllegalStateException("В файле истории нет списка персонажей.")
+            }
+            else -> throw IllegalStateException("Файл истории повреждён.")
+        }
+        val result = ArrayList<BackupCharacter>()
+        for (index in 0 until charactersArray.length()) {
+            val obj = charactersArray.optJSONObject(index) ?: continue
+            val name = obj.optString("name").trim()
+            if (name.isEmpty()) continue
+            val lorebook = ArrayList<LorebookEntryDraft>()
+            obj.optJSONArray("lorebook")?.let { array ->
+                for (i in 0 until array.length()) {
+                    val entry = array.optJSONObject(i) ?: continue
+                    val content = entry.optString("content").trim()
+                    if (content.isEmpty()) continue
+                    val keys = ArrayList<String>()
+                    entry.optJSONArray("keys")?.let { keysArray ->
+                        for (k in 0 until keysArray.length()) {
+                            val key = keysArray.optString(k).trim()
+                            if (key.isNotEmpty()) keys.add(key)
+                        }
+                    }
+                    lorebook.add(
+                        LorebookEntryDraft(
+                            title = entry.optString("title").trim().ifEmpty { "Запись ${i + 1}" },
+                            keys = keys,
+                            content = content,
+                        ),
+                    )
+                }
+            }
+            val messages = ArrayList<BackupMessage>()
+            obj.optJSONArray("messages")?.let { array ->
+                for (i in 0 until array.length()) {
+                    val message = array.optJSONObject(i) ?: continue
+                    messages.add(
+                        BackupMessage(
+                            role = message.optString("role"),
+                            content = message.optString("content"),
+                            createdAt = message.optLong("createdAt", 0L)
+                                .takeIf { it > 0L } ?: System.currentTimeMillis(),
+                            pinned = message.optBoolean("pinned", false),
+                        ),
+                    )
+                }
+            }
+            result.add(
+                BackupCharacter(
+                    name = name,
+                    slogan = obj.optString("slogan"),
+                    description = obj.optString("description"),
+                    greeting = obj.optString("greeting"),
+                    avatar = obj.optString("avatar").ifBlank { "✨" },
+                    author = obj.optString("author").ifBlank { BUILT_IN_AUTHOR },
+                    memory = obj.optString("memory"),
+                    memoryCovered = obj.optInt("memoryCovered", 0),
+                    lorebook = lorebook,
+                    messages = messages,
+                ),
+            )
+        }
+        return result
+    }
+}

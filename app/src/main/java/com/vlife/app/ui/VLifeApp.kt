@@ -169,6 +169,11 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     onOpenSettings = { navigate(ROUTE_SETTINGS) },
                     onBack = { resetToHome() },
                     onCreateCharacter = { openNewCharacter() },
+                    onDeleteMessage = { messageId -> viewModel.deleteMessage(character.id, messageId) },
+                    onEditMessage = { messageId, text -> viewModel.editMessage(character.id, messageId, text) },
+                    onRewindToMessage = { messageId -> viewModel.rewindToMessage(character.id, messageId) },
+                    onNewChatFromMessage = { messageId -> viewModel.newChatFromMessage(character.id, messageId) },
+                    onPinMessage = { messageId, pinned -> viewModel.setMessagePinned(character.id, messageId, pinned) },
                 )
             }
         }
@@ -315,6 +320,8 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             onSelectModel = { model -> viewModel.selectModel(model) },
             onRefreshModels = { viewModel.refreshModels() },
             onMaxTokensChange = { tokens -> viewModel.selectMaxTokens(tokens) },
+            onSaveHistory = { callback -> viewModel.saveHistoryToDownloads(callback) },
+            onLoadHistory = { callback -> viewModel.loadHistoryFromDownloads(callback) },
         )
     }
 }

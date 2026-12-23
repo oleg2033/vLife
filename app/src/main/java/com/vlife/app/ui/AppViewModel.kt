@@ -10,7 +10,9 @@ import com.vlife.app.data.AvatarStore
 import com.vlife.app.data.BUILT_IN_AUTHOR
 import com.vlife.app.data.Character
 import com.vlife.app.data.ChatError
+import com.vlife.app.data.ChatImageStore
 import com.vlife.app.data.ChatMessage
+import com.vlife.app.data.HistoryBackup
 import com.vlife.app.data.LorebookEntry
 import com.vlife.app.data.LorebookEntryDraft
 import com.vlife.app.data.MEMORY_SUMMARY_STEP
@@ -221,6 +223,148 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             reloadCharacters()
             onFinished(true)
+        }
+    }
+
+    /**
+     * Удаляет сообщение из чата. Файл прикреплённого изображения тоже удаляется.
+     */
+    fun deleteMessage(characterId: Long, messageId: Long) {
+        if (characterId in _uiState.value.sendingIds) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val message = db.getMessage(messageId)
+                    if (message != null && message.characterId == characterId) {
+                        db.deleteMessage(messageId)
+                        ChatImageStore.delete(message.imagePath)
+                    }
+                }
+                refreshChatAfterEdit(characterId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                fail(characterId, ChatError("Не удалось удалить сообщение. Повторите попытку."))
+            }
+        }
+    }
+
+    /** Меняет текст сообщения. */
+    fun editMessage(characterId: Long, messageId: Long, newContent: String) {
+        val content = newContent.trim()
+        if (content.isEmpty() || characterId in _uiState.value.sendingIds) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val message = db.getMessage(messageId)
+                    if (message != null && message.characterId == characterId) {
+                        db.updateMessageContent(messageId, content)
+                    }
+                }
+                refreshChatAfterEdit(characterId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                fail(characterId, ChatError("Не удалось изменить сообщение. Повторите попытку."))
+            }
+        }
+    }
+
+    /** Удаляет все ответы после выбранного сообщения (перемотка назад). */
+    fun rewindToMessage(characterId: Long, messageId: Long) {
+        if (characterId in _uiState.value.sendingIds) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { db.deleteMessagesAfter(characterId, messageId) }
+                refreshChatAfterEdit(characterId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                fail(characterId, ChatError("Не удалось перемотать чат. Повторите попытку."))
+            }
+        }
+    }
+
+    /** Начинает новый чат с выбранного сообщения: более ранние сообщения удаляются. */
+    fun newChatFromMessage(characterId: Long, messageId: Long) {
+        if (characterId in _uiState.value.sendingIds) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { db.startNewChatFrom(characterId, messageId) }
+                refreshChatAfterEdit(characterId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                fail(characterId, ChatError("Не удалось начать новый чат. Повторите попытку."))
+            }
+        }
+    }
+
+    /** Закрепляет или открепляет сообщение. */
+    fun setMessagePinned(characterId: Long, messageId: Long, pinned: Boolean) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val message = db.getMessage(messageId)
+                    if (message != null && message.characterId == characterId) {
+                        db.setMessagePinned(messageId, pinned)
+                    }
+                }
+                refreshChatAfterEdit(characterId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Тихо игнорируем: закрепление не критично.
+            }
+        }
+    }
+
+    /** Сохраняет историю всех чатов в Download/vLife/vlife-history.json. */
+    fun saveHistoryToDownloads(onFinished: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                HistoryBackup.save(getApplication(), db)
+            }
+            result.fold(
+                onSuccess = { file ->
+                    onFinished(true, "История сохранена: ${file.absolutePath}")
+                },
+                onFailure = { error ->
+                    onFinished(false, error.message ?: "Не удалось сохранить историю.")
+                },
+            )
+        }
+    }
+
+    /** Загружает историю из Download/vLife/vlife-history.json. */
+    fun loadHistoryFromDownloads(onFinished: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                HistoryBackup.load(getApplication(), db)
+            }
+            result.fold(
+                onSuccess = { summary ->
+                    reloadCharacters()
+                    val activeId = _uiState.value.activeCharacterId
+                    if (activeId != null) {
+                        val messages = withContext(Dispatchers.IO) { db.getMessages(activeId) }
+                        _uiState.update { state ->
+                            if (state.activeCharacterId == activeId) {
+                                state.copy(messages = messages, errors = state.errors - activeId)
+                            } else {
+                                state
+                            }
+                        }
+                    }
+                    onFinished(
+                        true,
+                        "История загружена: добавлено ${summary.added}, обновлено ${summary.updated}.",
+                    )
+                },
+                onFailure = { error ->
+                    onFinished(false, error.message ?: "Не удалось загрузить историю.")
+                },
+            )
         }
     }
 
@@ -711,6 +855,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             reloadCharacters()
             // Если старых сообщений накопилось много, обновляем память в фоне.
             maybeAutoSummarize(characterId, config)
+            autoBackupIfAllowed()
         } catch (e: CancellationException) {
             throw e
         } catch (e: AiException) {
@@ -825,6 +970,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val messages = withContext(Dispatchers.IO) { db.getMessages(characterId) }
         _uiState.update { state ->
             if (state.activeCharacterId == characterId) state.copy(messages = messages) else state
+        }
+    }
+
+    /** Обновляет экран чата после правки сообщений и сохраняет резервную копию. */
+    private suspend fun refreshChatAfterEdit(characterId: Long) {
+        val messages = withContext(Dispatchers.IO) { db.getMessages(characterId) }
+        _uiState.update { state ->
+            if (state.activeCharacterId == characterId) {
+                state.copy(messages = messages, errors = state.errors - characterId)
+            } else {
+                state.copy(errors = state.errors - characterId)
+            }
+        }
+        reloadCharacters()
+        autoBackupIfAllowed()
+    }
+
+    /**
+     * Тихо сохраняет историю в Download/vLife, если доступ к папке уже выдан.
+     * Ошибки не показываются: пользователь может сохранить историю вручную.
+     */
+    private suspend fun autoBackupIfAllowed() {
+        try {
+            withContext(Dispatchers.IO) {
+                val app = getApplication<Application>()
+                if (HistoryBackup.hasAccess(app)) {
+                    HistoryBackup.save(app, db)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Тихая ошибка фонового сохранения.
         }
     }
 

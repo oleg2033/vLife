@@ -8,8 +8,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,14 +46,18 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,6 +79,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -126,9 +133,19 @@ fun ChatScreen(
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
     onCreateCharacter: () -> Unit,
+    onDeleteMessage: (Long) -> Unit,
+    onEditMessage: (Long, String) -> Unit,
+    onRewindToMessage: (Long) -> Unit,
+    onNewChatFromMessage: (Long) -> Unit,
+    onPinMessage: (Long, Boolean) -> Unit,
 ) {
     var draft by rememberSaveable(character.id) { mutableStateOf("") }
     var pendingImage by rememberSaveable(character.id) { mutableStateOf<String?>(null) }
+    var menuMessageId by rememberSaveable(character.id) { mutableStateOf<Long?>(null) }
+    var editingMessageId by rememberSaveable(character.id) { mutableStateOf<Long?>(null) }
+    val clipboard = LocalClipboardManager.current
+    val menuMessage = messages.firstOrNull { it.id == menuMessageId }
+    val editingMessage = messages.firstOrNull { it.id == editingMessageId }
     var panelOpen by rememberSaveable(character.id) { mutableStateOf(false) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
     val feedback = remember { mutableStateMapOf<Long, Int>() }
@@ -241,6 +258,19 @@ fun ChatScreen(
                     onOpenPanel = { panelOpen = true },
                 )
 
+                val pinnedMessages = messages.filter { it.pinned }
+                if (pinnedMessages.isNotEmpty()) {
+                    val pinnedMessage = pinnedMessages.last()
+                    PinnedMessageBanner(
+                        message = pinnedMessage,
+                        totalPinned = pinnedMessages.size,
+                        onOpen = {
+                            val index = messages.indexOfFirst { it.id == pinnedMessage.id }
+                            if (index >= 0) scope.launch { listState.animateScrollToItem(index) }
+                        },
+                    )
+                }
+
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -258,13 +288,17 @@ fun ChatScreen(
                         ) {
                             items(messages, key = { it.id }) { message ->
                                 if (message.isUser) {
-                                    UserMessage(message)
+                                    UserMessage(
+                                        message = message,
+                                        onMenu = { menuMessageId = message.id },
+                                    )
                                 } else {
                                     CharacterMessage(
                                         message = message,
                                         character = character,
                                         showActions = message.id == lastAssistantId && !isSending && message.id == messages.lastOrNull()?.id,
                                         feedback = feedback[message.id],
+                                        onMenu = { menuMessageId = message.id },
                                         onFeedback = { value ->
                                             feedback[message.id] = if (feedback[message.id] == value) 0 else value
                                         },
@@ -361,6 +395,50 @@ fun ChatScreen(
             }
         }
     }
+
+    if (menuMessage != null) {
+        MessageContextMenu(
+            message = menuMessage,
+            hasMessagesAfter = messages.any { it.id > menuMessage.id },
+            onDismiss = { menuMessageId = null },
+            onCopy = {
+                clipboard.setText(AnnotatedString(menuMessage.content))
+                Toast.makeText(context, "Сообщение скопировано", Toast.LENGTH_SHORT).show()
+                menuMessageId = null
+            },
+            onDelete = {
+                menuMessageId = null
+                onDeleteMessage(menuMessage.id)
+            },
+            onNewChatFrom = {
+                menuMessageId = null
+                onNewChatFromMessage(menuMessage.id)
+            },
+            onRewind = {
+                menuMessageId = null
+                onRewindToMessage(menuMessage.id)
+            },
+            onEdit = {
+                menuMessageId = null
+                editingMessageId = menuMessage.id
+            },
+            onTogglePin = {
+                menuMessageId = null
+                onPinMessage(menuMessage.id, !menuMessage.pinned)
+            },
+        )
+    }
+
+    if (editingMessage != null) {
+        EditMessageDialog(
+            message = editingMessage,
+            onDismiss = { editingMessageId = null },
+            onSave = { text ->
+                editingMessageId = null
+                onEditMessage(editingMessage.id, text)
+            },
+        )
+    }
 }
 
 @Composable
@@ -415,23 +493,47 @@ private fun ChatTopBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun UserMessage(message: ChatMessage) {
+private fun UserMessage(message: ChatMessage, onMenu: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
     ) {
-        Text(
-            text = "Вы",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(end = 6.dp, bottom = 5.dp),
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(end = 2.dp, bottom = 1.dp),
+        ) {
+            if (message.pinned) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_pin),
+                    contentDescription = "Закреплено",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+            Text(
+                text = "Вы",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            IconButton(onClick = onMenu, modifier = Modifier.size(30.dp)) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_more_horiz),
+                    contentDescription = "Действия с сообщением",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
         Surface(
             color = Color(0xFF2B2B31),
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
-            modifier = Modifier.widthIn(max = 300.dp),
+            modifier = Modifier
+                .widthIn(max = 300.dp)
+                .combinedClickable(onClick = {}, onLongClick = onMenu),
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                 if (message.imagePath.isNotBlank()) {
@@ -464,53 +566,82 @@ private fun UserMessage(message: ChatMessage) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CharacterMessage(
     message: ChatMessage,
     character: Character,
     showActions: Boolean,
     feedback: Int?,
+    onMenu: () -> Unit,
     onFeedback: (Int) -> Unit,
     onRegenerate: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(bottom = 6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp),
         ) {
-            Text(
-                text = character.name,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.width(8.dp))
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                shape = RoundedCornerShape(50),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = AI_BADGE,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    text = character.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = RoundedCornerShape(50),
+                ) {
+                    Text(
+                        text = AI_BADGE,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                if (message.pinned) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        painter = painterResource(R.drawable.ic_pin),
+                        contentDescription = "Закреплено",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+            IconButton(onClick = onMenu, modifier = Modifier.size(30.dp)) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_more_horiz),
+                    contentDescription = "Действия с сообщением",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
                 )
             }
-            Spacer(Modifier.width(8.dp))
-            Icon(
-                imageVector = Icons.Default.PlayArrow,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
         }
         Surface(
             color = Color(0xFF1A1A1E),
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = {}, onLongClick = onMenu),
         ) {
             Text(
                 text = italicNarration(message.content),
@@ -713,6 +844,158 @@ private fun ChatErrorCard(
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MessageContextMenu(
+    message: ChatMessage,
+    hasMessagesAfter: Boolean,
+    onDismiss: () -> Unit,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit,
+    onNewChatFrom: () -> Unit,
+    onRewind: () -> Unit,
+    onEdit: () -> Unit,
+    onTogglePin: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF1A1A1E),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        dragHandle = null,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp, bottom = 18.dp),
+        ) {
+            if (message.content.isNotBlank()) {
+                MessageMenuRow("Копировать", R.drawable.ic_copy, onCopy)
+            }
+            MessageMenuRow("Удалить сообщение", R.drawable.ic_delete, onDelete)
+            MessageMenuRow("Новый чат отсюда", R.drawable.ic_new_chat, onNewChatFrom)
+            if (hasMessagesAfter) {
+                MessageMenuRow("Перемотать сюда", R.drawable.ic_rewind, onRewind)
+            }
+            MessageMenuRow("Редактировать сообщение", R.drawable.ic_edit, onEdit)
+            MessageMenuRow(
+                text = if (message.pinned) "Открепить сообщение" else "Закрепить сообщение",
+                icon = R.drawable.ic_pin,
+                onClick = onTogglePin,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MessageMenuRow(text: String, icon: Int, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(horizontal = 22.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(12.dp))
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(21.dp),
+        )
+    }
+}
+
+@Composable
+private fun PinnedMessageBanner(
+    message: ChatMessage,
+    totalPinned: Int,
+    onOpen: () -> Unit,
+) {
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_pin),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Закреплённое сообщение",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = message.content.ifBlank { "Изображение" }.replace('\n', ' '),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (totalPinned > 1) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "ещё ${totalPinned - 1}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditMessageDialog(
+    message: ChatMessage,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var text by remember(message.id) { mutableStateOf(message.content) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Редактировать сообщение") },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 3,
+                maxLines = 8,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(text) },
+                enabled = text.isNotBlank(),
+            ) {
+                Text("Сохранить")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        },
+    )
 }
 
 @Composable

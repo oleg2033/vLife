@@ -1,5 +1,15 @@
 package com.vlife.app.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,18 +35,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +58,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +68,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.vlife.app.data.HistoryBackup
 import com.vlife.app.data.TokenUsage
 import com.vlife.app.ui.KeyCheckResult
 import com.vlife.app.ui.components.ModelPickerDialog
@@ -78,6 +96,8 @@ fun SettingsScreen(
     onSelectModel: (String?) -> Unit,
     onRefreshModels: () -> Unit,
     onMaxTokensChange: (Int) -> Unit,
+    onSaveHistory: ((Boolean, String) -> Unit) -> Unit,
+    onLoadHistory: ((Boolean, String) -> Unit) -> Unit,
 ) {
     var key by rememberSaveable { mutableStateOf("") }
     var visible by rememberSaveable { mutableStateOf(false) }
@@ -85,9 +105,103 @@ fun SettingsScreen(
     var keyMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
     var maxTokensDraft by remember(maxTokens) { mutableFloatStateOf(maxTokens.toFloat()) }
+    var historyBusy by remember { mutableStateOf(false) }
+    var showLoadConfirm by remember { mutableStateOf(false) }
+    var pendingStorageAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val uriHandler = LocalUriHandler.current
     val focusManager = LocalFocusManager.current
+    val context = LocalContext.current
+
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val action = pendingStorageAction
+        pendingStorageAction = null
+        if (granted && action != null) {
+            action()
+        } else if (!granted) {
+            Toast.makeText(
+                context,
+                "Без доступа к памяти историю не сохранить и не загрузить.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    val runWithHistoryAccess: (() -> Unit) -> Unit = { action ->
+        val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+        if (granted) {
+            action()
+        } else {
+            pendingStorageAction = action
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:${context.packageName}"),
+                        ),
+                    )
+                } catch (_: Exception) {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+                Toast.makeText(
+                    context,
+                    "Разрешите vLife доступ ко всем файлам, затем вернитесь в приложение.",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } else {
+                storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && pendingStorageAction != null) {
+                val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Environment.isExternalStorageManager()
+                } else {
+                    context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                        PackageManager.PERMISSION_GRANTED
+                }
+                if (granted) {
+                    val action = pendingStorageAction
+                    pendingStorageAction = null
+                    action?.invoke()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val doSaveHistory: () -> Unit = {
+        if (!historyBusy) {
+            historyBusy = true
+            onSaveHistory { _, message ->
+                historyBusy = false
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val doLoadHistory: () -> Unit = {
+        if (!historyBusy) {
+            historyBusy = true
+            onLoadHistory { _, message ->
+                historyBusy = false
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     val submit: () -> Unit = {
         when {
@@ -124,6 +238,33 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showLoadConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLoadConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Загрузить историю?") },
+            text = {
+                Text(
+                    "История из файла ${HistoryBackup.backupFile().absolutePath} будет добавлена. " +
+                        "Персонажи с тем же именем и автором заменят текущие чаты и память.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLoadConfirm = false
+                        runWithHistoryAccess(doLoadHistory)
+                    },
+                ) {
+                    Text("Загрузить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLoadConfirm = false }) { Text("Отмена") }
+            },
+        )
     }
 
     if (showModelPicker) {
@@ -443,6 +584,55 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "История чатов",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Сохранение на телефон",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Вся история чатов, персонажи, память и Lorebook сохраняются в файл " +
+                            "${HistoryBackup.backupFile().absolutePath}. " +
+                            "После переустановки загрузите её оттуда. Фото из сообщений и аватары-фото в файл не входят.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { runWithHistoryAccess(doSaveHistory) },
+                            enabled = !historyBusy,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (historyBusy) "Подождите…" else "Сохранить")
+                        }
+                        OutlinedButton(
+                            onClick = { runWithHistoryAccess { showLoadConfirm = true } },
+                            enabled = !historyBusy,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Загрузить")
+                        }
+                    }
                 }
             }
 

@@ -45,6 +45,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 content TEXT NOT NULL,
                 image_path TEXT NOT NULL DEFAULT '',
                 image_file_id TEXT NOT NULL DEFAULT '',
+                pinned INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 FOREIGN KEY(character_id) REFERENCES characters(id) ON DELETE CASCADE
             )
@@ -76,6 +77,23 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         }
         if (oldVersion < 5) {
             ensureMessageImageColumns(db)
+        }
+        if (oldVersion < 6) {
+            ensureMessagePinnedColumn(db)
+        }
+    }
+
+    /** Добавляет колонку «закреплено» в messages, если её ещё нет. */
+    private fun ensureMessagePinnedColumn(db: SQLiteDatabase) {
+        val existing = HashSet<String>()
+        db.rawQuery("PRAGMA table_info(messages)", null).use { cursor ->
+            val nameIndex = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIndex >= 0) existing.add(cursor.getString(nameIndex))
+            }
+        }
+        if ("pinned" !in existing) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -184,6 +202,152 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
     fun updateMessageImageFileId(messageId: Long, fileId: String): Boolean {
         val values = ContentValues().apply { put("image_file_id", fileId) }
         return writableDatabase.update("messages", values, "id = ?", arrayOf(messageId.toString())) > 0
+    }
+
+    fun getMessage(id: Long): ChatMessage? {
+        readableDatabase.query(
+            "messages",
+            MESSAGE_COLUMNS,
+            "id = ?",
+            arrayOf(id.toString()),
+            null,
+            null,
+            null,
+            "1",
+        ).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.toMessage() else null
+        }
+    }
+
+    fun deleteMessage(id: Long): Boolean =
+        writableDatabase.delete("messages", "id = ?", arrayOf(id.toString())) > 0
+
+    fun updateMessageContent(id: Long, content: String): Boolean {
+        val values = ContentValues().apply { put("content", content) }
+        return writableDatabase.update("messages", values, "id = ?", arrayOf(id.toString())) > 0
+    }
+
+    fun setMessagePinned(id: Long, pinned: Boolean): Boolean {
+        val values = ContentValues().apply { put("pinned", if (pinned) 1 else 0) }
+        return writableDatabase.update("messages", values, "id = ?", arrayOf(id.toString())) > 0
+    }
+
+    /** Удаляет все сообщения персонажа после указанного (перемотка назад). */
+    fun deleteMessagesAfter(characterId: Long, messageId: Long): Int =
+        writableDatabase.delete(
+            "messages",
+            "character_id = ? AND id > ?",
+            arrayOf(characterId.toString(), messageId.toString()),
+        )
+
+    /**
+     * Начинает новый чат с выбранного сообщения: удаляет все более ранние
+     * сообщения и сбрасывает память диалога.
+     */
+    fun startNewChatFrom(characterId: Long, messageId: Long): Boolean {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val exists = db.query(
+                "messages",
+                arrayOf("id"),
+                "id = ? AND character_id = ?",
+                arrayOf(messageId.toString(), characterId.toString()),
+                null,
+                null,
+                null,
+                "1",
+            ).use { it.moveToFirst() }
+            if (!exists) return false
+            db.delete(
+                "messages",
+                "character_id = ? AND id < ?",
+                arrayOf(characterId.toString(), messageId.toString()),
+            )
+            val memoryValues = ContentValues().apply {
+                put("memory", "")
+                put("memory_covered", 0)
+            }
+            db.update("characters", memoryValues, "id = ?", arrayOf(characterId.toString()))
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Добавляет персонажа из резервной копии. Если персонаж с тем же именем и
+     * автором уже есть, его данные и переписка заменяются.
+     * Возвращает 0 — добавлен, 1 — обновлён, -1 — ошибка.
+     */
+    fun importCharacterBackup(data: BackupCharacter): Int {
+        if (data.name.isBlank()) return -1
+        val author = data.author.ifBlank { BUILT_IN_AUTHOR }
+        val avatar = if (AvatarStore.isLocalPath(data.avatar)) "✨" else data.avatar.ifBlank { "✨" }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val existingId = db.rawQuery(
+                "SELECT id FROM characters WHERE name = ? AND author = ? ORDER BY id LIMIT 1",
+                arrayOf(data.name, author),
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+            val id: Long
+            val updated: Boolean
+            if (existingId != null) {
+                id = existingId
+                val values = ContentValues().apply {
+                    put("name", data.name)
+                    put("slogan", data.slogan)
+                    put("description", data.description)
+                    put("greeting", data.greeting)
+                    put("avatar", avatar)
+                    put("author", author)
+                    put("memory", data.memory)
+                    put("memory_covered", data.memoryCovered.coerceAtLeast(0))
+                }
+                db.update("characters", values, "id = ?", arrayOf(id.toString()))
+                db.delete("messages", "character_id = ?", arrayOf(id.toString()))
+                db.delete("lorebook_entries", "character_id = ?", arrayOf(id.toString()))
+                updated = true
+            } else {
+                id = insertCharacterRow(
+                    db = db,
+                    name = data.name,
+                    slogan = data.slogan,
+                    description = data.description,
+                    greeting = data.greeting,
+                    avatar = avatar,
+                    author = author,
+                    isBuiltin = false,
+                )
+                val values = ContentValues().apply {
+                    put("memory", data.memory)
+                    put("memory_covered", data.memoryCovered.coerceAtLeast(0))
+                }
+                db.update("characters", values, "id = ?", arrayOf(id.toString()))
+                updated = false
+            }
+            data.lorebook.forEach { entry ->
+                insertLorebookRow(db, id, entry.title, entry.keys, entry.content)
+            }
+            data.messages.forEach { message ->
+                insertMessageRow(
+                    db = db,
+                    characterId = id,
+                    role = message.role.takeIf { it == ROLE_USER || it == ROLE_ASSISTANT } ?: ROLE_ASSISTANT,
+                    content = message.content,
+                    createdAt = message.createdAt,
+                    pinned = message.pinned,
+                )
+            }
+            db.setTransactionSuccessful()
+            return if (updated) 1 else 0
+        } catch (e: Exception) {
+            return -1
+        } finally {
+            db.endTransaction()
+        }
     }
 
     /**
@@ -457,11 +621,13 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         role: String,
         content: String,
         createdAt: Long = System.currentTimeMillis(),
+        pinned: Boolean = false,
     ): Long {
         val values = ContentValues().apply {
             put("character_id", characterId)
             put("role", role)
             put("content", content)
+            put("pinned", if (pinned) 1 else 0)
             put("created_at", createdAt)
         }
         return db.insertOrThrow("messages", null, values)
@@ -490,6 +656,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         createdAt = getLong(getColumnIndexOrThrow("created_at")),
         imagePath = getString(getColumnIndexOrThrow("image_path")),
         imageFileId = getString(getColumnIndexOrThrow("image_file_id")),
+        pinned = getInt(getColumnIndexOrThrow("pinned")) == 1,
     )
 
     private fun Cursor.toLorebookEntry(): LorebookEntry = LorebookEntry(
@@ -502,7 +669,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
 
     companion object {
         private const val DB_NAME = "vlife.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
 
         private val CHARACTER_COLUMNS = arrayOf(
             "id",
@@ -520,7 +687,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             "memory_covered",
         )
         private val MESSAGE_COLUMNS = arrayOf(
-            "id", "character_id", "role", "content", "created_at", "image_path", "image_file_id",
+            "id", "character_id", "role", "content", "created_at", "image_path", "image_file_id", "pinned",
         )
         private val LOREBOOK_COLUMNS = arrayOf(
             "id", "character_id", "title", "keys", "content",
