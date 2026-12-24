@@ -94,6 +94,23 @@ class GigaChatClient(context: Context) : AiClient {
     }
 
     /**
+     * Отправляет запрос с потоковым ответом (stream: true).
+     * Каждый кусок текста сразу передаётся в onChunk, чтобы показать ответ по мере печати.
+     */
+    suspend fun sendMessageStream(
+        apiKey: String,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        model: String?,
+        maxTokens: Int,
+        onChunk: (String) -> Unit,
+    ): ChatResult = withContext(Dispatchers.IO) {
+        val key = requireKey(apiKey)
+        val prepared = buildRequestMessages(systemPrompt, history)
+        streamComplete(key, prepared.messages, model, maxTokens, prepared.hasImage, onChunk)
+    }
+
+    /**
      * Загружает изображение в хранилище файлов Гигачат и возвращает его идентификатор.
      * Идентификатор затем передаётся в массиве attachments сообщения.
      */
@@ -251,6 +268,119 @@ class GigaChatClient(context: Context) : AiClient {
             }
             return parsed
         }
+    }
+
+    private fun streamComplete(
+        key: String,
+        requestMessages: JSONArray,
+        model: String?,
+        maxTokens: Int,
+        hasImage: Boolean,
+        onChunk: (String) -> Unit,
+    ): ChatResult {
+        val requestedModel = model?.trim()?.takeIf { it.isNotEmpty() }
+        var token = getAccessToken(key, forceRefresh = false)
+        var chosenModel = when {
+            requestedModel == null && hasImage -> resolveVisionModel(token)
+            requestedModel != null && hasImage && !supportsVision(requestedModel) -> resolveVisionModel(token)
+            requestedModel != null -> requestedModel
+            else -> resolveModel(token)
+        }
+
+        var response = try {
+            executeChatStream(token, chosenModel, requestMessages, maxTokens)
+        } catch (e: IOException) {
+            throw mapNetworkError(e)
+        }
+
+        if (response.code == 401) {
+            response.close()
+            invalidateToken()
+            token = getAccessToken(key, forceRefresh = true)
+            chosenModel = when {
+                requestedModel == null && hasImage -> resolveVisionModel(token)
+                requestedModel != null && hasImage && !supportsVision(requestedModel) -> resolveVisionModel(token)
+                requestedModel != null -> requestedModel
+                else -> resolveModel(token)
+            }
+            response = try {
+                executeChatStream(token, chosenModel, requestMessages, maxTokens)
+            } catch (e: IOException) {
+                throw mapNetworkError(e)
+            }
+        }
+
+        response.use { result ->
+            if (!result.isSuccessful) {
+                throw GigaChatException(mapChatHttpError(result.code), needsApiKey = result.code == 401)
+            }
+            val source = result.body?.source() ?: throw unexpectedResponse()
+            val full = StringBuilder()
+            var usage: TokenUsage? = null
+            while (true) {
+                val line = source.readUtf8Line() ?: break
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("data:")) continue
+                val data = trimmed.removePrefix("data:").trim()
+                if (data.isEmpty() || data == "[DONE]") continue
+                val json = try {
+                    JSONObject(data)
+                } catch (_: JSONException) {
+                    continue
+                }
+                json.optJSONObject("usage")?.let { u ->
+                    usage = TokenUsage(
+                        promptTokens = u.optInt("prompt_tokens"),
+                        completionTokens = u.optInt("completion_tokens"),
+                        totalTokens = u.optInt("total_tokens"),
+                    )
+                }
+                val delta = json.optJSONArray("choices")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("delta")
+                    ?.opt("content") as? String
+                if (!delta.isNullOrEmpty()) {
+                    full.append(delta)
+                    onChunk(delta)
+                }
+            }
+            val text = full.toString().trim()
+            if (text.isEmpty()) {
+                throw GigaChatException("Гигачат вернул пустой ответ. Повторите попытку.")
+            }
+            usage?.let { u ->
+                Log.i(
+                    LOG_TAG,
+                    "GigaChat tokens (stream, model=$chosenModel): " +
+                        "prompt=${u.promptTokens}, completion=${u.completionTokens}, total=${u.totalTokens}",
+                )
+            }
+            return ChatResult(text, usage)
+        }
+    }
+
+    private fun executeChatStream(
+        token: String,
+        model: String,
+        messages: JSONArray,
+        maxTokens: Int,
+    ): Response {
+        val payload = JSONObject()
+            .put("model", model)
+            .put("messages", messages)
+            .put("stream", true)
+        if (maxTokens > 0) {
+            payload.put("max_tokens", maxTokens)
+        }
+
+        val request = Request.Builder()
+            .url(CHAT_URL)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "text/event-stream")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        return httpClient.newCall(request).execute()
     }
 
     /**
@@ -593,7 +723,7 @@ class GigaChatClient(context: Context) : AiClient {
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(120, TimeUnit.SECONDS)
+            .callTimeout(180, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }

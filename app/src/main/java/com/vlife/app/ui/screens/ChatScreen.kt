@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -62,6 +65,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -90,6 +97,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
@@ -122,6 +130,13 @@ fun ChatScreen(
     isLoading: Boolean,
     isSending: Boolean,
     error: ChatError?,
+    streamingText: String,
+    variants: List<String>,
+    variantIndex: Int,
+    draft: String,
+    pendingImage: String?,
+    onDraftChange: (String) -> Unit,
+    onPendingImageChange: (String?) -> Unit,
     selectedModel: String?,
     availableModels: List<String>,
     modelsLoading: Boolean,
@@ -139,17 +154,21 @@ fun ChatScreen(
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
     onCreateCharacter: () -> Unit,
-    onDeleteMessage: (Long) -> Unit,
+    onDeleteMessage: (Long, (ChatMessage?) -> Unit) -> Unit,
+    onRestoreMessage: (ChatMessage) -> Unit,
     onEditMessage: (Long, String) -> Unit,
     onRewindToMessage: (Long) -> Unit,
     onNewChatFromMessage: (Long) -> Unit,
     onPinMessage: (Long, Boolean) -> Unit,
+    onSelectVariant: (String) -> Unit,
     onMessageFeedback: (Long, Int) -> Unit,
 ) {
-    var draft by rememberSaveable(character.id) { mutableStateOf("") }
-    var pendingImage by rememberSaveable(character.id) { mutableStateOf<String?>(null) }
     var menuMessageId by rememberSaveable(character.id) { mutableStateOf<Long?>(null) }
     var editingMessageId by rememberSaveable(character.id) { mutableStateOf<Long?>(null) }
+    var searchOpen by rememberSaveable(character.id) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(character.id) { mutableStateOf("") }
+    var showPinnedList by rememberSaveable(character.id) { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
     val clipboard = LocalClipboardManager.current
     val menuMessage = messages.firstOrNull { it.id == menuMessageId }
     val editingMessage = messages.firstOrNull { it.id == editingMessageId }
@@ -164,7 +183,7 @@ fun ChatScreen(
             scope.launch {
                 val path = withContext(Dispatchers.IO) { ChatImageStore.importFromUri(context, uri) }
                 if (path != null) {
-                    pendingImage = path
+                    onPendingImageChange(path)
                 } else {
                     Toast.makeText(context, "Не удалось открыть изображение", Toast.LENGTH_SHORT).show()
                 }
@@ -179,7 +198,7 @@ fun ChatScreen(
             .orEmpty()
             .trim()
         if (spoken.isNotEmpty()) {
-            draft = if (draft.isBlank()) spoken else draft.trimEnd() + " " + spoken
+            onDraftChange(if (draft.isBlank()) spoken else draft.trimEnd() + " " + spoken)
         }
     }
     val startVoice = {
@@ -195,10 +214,16 @@ fun ChatScreen(
         }
     }
 
+    val displayedMessages = if (searchQuery.isBlank()) {
+        messages
+    } else {
+        val q = searchQuery.trim()
+        messages.filter { it.content.contains(q, ignoreCase = true) }
+    }
     val extraItems = (if (isSending) 1 else 0) + (if (error != null) 1 else 0)
-    val totalItems = messages.size + extraItems
+    val totalItems = displayedMessages.size + extraItems
 
-    // Прокручиваем вниз, только если пользователь и так внизу или только что написал сообщение.
+    // Прокручиваем вниз, только если пользователь и так внизу.
     val isNearBottom by remember {
         derivedStateOf {
             val info = listState.layoutInfo
@@ -207,8 +232,8 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size, isSending, error?.message) {
-        if (totalItems > 0 && (isNearBottom || messages.lastOrNull()?.isUser == true)) {
+    LaunchedEffect(displayedMessages.size, isSending, error?.message, streamingText.length) {
+        if (totalItems > 0 && isNearBottom) {
             listState.animateScrollToItem(totalItems - 1)
         }
     }
@@ -223,8 +248,8 @@ fun ChatScreen(
         val image = pendingImage
         if ((text.isNotEmpty() || image != null) && !isSending) {
             onSend(text, image)
-            draft = ""
-            pendingImage = null
+            onDraftChange("")
+            onPendingImageChange(null)
         }
     }
 
@@ -292,9 +317,18 @@ fun ChatScreen(
             ) {
                 ChatTopBar(
                     character = character,
+                    searchOpen = searchOpen,
+                    onToggleSearch = {
+                        searchOpen = !searchOpen
+                        if (!searchOpen) searchQuery = ""
+                    },
                     onMenu = { scope.launch { drawerState.open() } },
                     onOpenPanel = { panelOpen = true },
                 )
+
+                if (searchOpen) {
+                    ChatSearchBar(query = searchQuery, onQueryChange = { searchQuery = it })
+                }
 
                 val pinnedMessages = messages.filter { it.pinned }
                 if (pinnedMessages.isNotEmpty()) {
@@ -302,10 +336,7 @@ fun ChatScreen(
                     PinnedMessageBanner(
                         message = pinnedMessage,
                         totalPinned = pinnedMessages.size,
-                        onOpen = {
-                            val index = messages.indexOfFirst { it.id == pinnedMessage.id }
-                            if (index >= 0) scope.launch { listState.animateScrollToItem(index) }
-                        },
+                        onOpen = { showPinnedList = true },
                     )
                 }
 
@@ -324,18 +355,32 @@ fun ChatScreen(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            items(messages, key = { it.id }) { message ->
+                            if (searchQuery.isNotBlank() && displayedMessages.isEmpty()) {
+                                item(key = "search_empty") {
+                                    Text(
+                                        text = "Ничего не найдено",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(vertical = 24.dp),
+                                    )
+                                }
+                            }
+                            items(displayedMessages, key = { it.id }) { message ->
                                 if (message.isUser) {
                                     UserMessage(
                                         message = message,
                                         onMenu = { menuMessageId = message.id },
                                     )
                                 } else {
+                                    val isLastAssistant = message.id == lastAssistantId && message.id == messages.lastOrNull()?.id
                                     CharacterMessage(
                                         message = message,
                                         character = character,
-                                        showActions = message.id == lastAssistantId && !isSending && message.id == messages.lastOrNull()?.id,
+                                        showActions = isLastAssistant && !isSending,
                                         feedback = message.feedback,
+                                        variants = if (isLastAssistant) variants else emptyList(),
+                                        variantIndex = variantIndex,
+                                        onSelectVariant = onSelectVariant,
                                         onMenu = { menuMessageId = message.id },
                                         onFeedback = { value ->
                                             val next = if (message.feedback == value) 0 else value
@@ -346,8 +391,14 @@ fun ChatScreen(
                                 }
                             }
                             if (isSending) {
-                                item(key = "typing_indicator") {
-                                    TypingIndicator(character)
+                                if (streamingText.isNotBlank()) {
+                                    item(key = "streaming_message") {
+                                        StreamingMessage(character = character, text = streamingText)
+                                    }
+                                } else {
+                                    item(key = "typing_indicator") {
+                                        TypingIndicator(character)
+                                    }
                                 }
                             }
                             if (error != null) {
@@ -366,7 +417,7 @@ fun ChatScreen(
 
                 ChatInputBar(
                     draft = draft,
-                    onDraftChange = { draft = it },
+                    onDraftChange = onDraftChange,
                     pendingImage = pendingImage,
                     onPickImage = {
                         imagePicker.launch(
@@ -375,7 +426,7 @@ fun ChatScreen(
                     },
                     onRemoveImage = {
                         ChatImageStore.delete(pendingImage)
-                        pendingImage = null
+                        onPendingImageChange(null)
                     },
                     isSending = isSending,
                     onSend = sendDraft,
@@ -429,9 +480,20 @@ fun ChatScreen(
                         onRefreshModels()
                         showModelPicker = true
                     },
+                    onShare = {
+                        panelOpen = false
+                        shareChat(context, character.name, messages)
+                    },
                     onClose = { panelOpen = false },
                 )
             }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 96.dp),
+            )
         }
     }
 
@@ -447,7 +509,18 @@ fun ChatScreen(
             },
             onDelete = {
                 menuMessageId = null
-                onDeleteMessage(menuMessage.id)
+                onDeleteMessage(menuMessage.id) { deleted ->
+                    if (deleted != null) {
+                        scope.launch {
+                            val result = snackbarHostState.showSnackbar(
+                                message = "Сообщение удалено",
+                                actionLabel = "Отменить",
+                                duration = SnackbarDuration.Short,
+                            )
+                            if (result == SnackbarResult.ActionPerformed) onRestoreMessage(deleted)
+                        }
+                    }
+                }
             },
             onNewChatFrom = {
                 menuMessageId = null
@@ -478,11 +551,26 @@ fun ChatScreen(
             },
         )
     }
+
+    if (showPinnedList) {
+        PinnedMessagesDialog(
+            messages = messages.filter { it.pinned },
+            onOpen = { id ->
+                showPinnedList = false
+                val list = if (searchQuery.isBlank()) messages else displayedMessages
+                val index = list.indexOfFirst { it.id == id }
+                if (index >= 0) scope.launch { listState.animateScrollToItem(index) }
+            },
+            onDismiss = { showPinnedList = false },
+        )
+    }
 }
 
 @Composable
 private fun ChatTopBar(
     character: Character,
+    searchOpen: Boolean,
+    onToggleSearch: () -> Unit,
     onMenu: () -> Unit,
     onOpenPanel: () -> Unit,
 ) {
@@ -518,6 +606,13 @@ private fun ChatTopBar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onToggleSearch) {
+                Icon(
+                    imageVector = if (searchOpen) Icons.Default.Close else Icons.Default.Search,
+                    contentDescription = if (searchOpen) "Закрыть поиск" else "Поиск по сообщениям",
+                    tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
             IconButton(onClick = onOpenPanel) {
@@ -612,6 +707,9 @@ private fun CharacterMessage(
     character: Character,
     showActions: Boolean,
     feedback: Int?,
+    variants: List<String>,
+    variantIndex: Int,
+    onSelectVariant: (String) -> Unit,
     onMenu: () -> Unit,
     onFeedback: (Int) -> Unit,
     onRegenerate: () -> Unit,
@@ -695,6 +793,31 @@ private fun CharacterMessage(
                 modifier = Modifier.padding(top = 6.dp, start = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (variants.size > 1) {
+                    TextButton(
+                        onClick = {
+                            val prev = (variantIndex - 1 + variants.size) % variants.size
+                            onSelectVariant(variants[prev])
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) {
+                        Text("‹", fontSize = 20.sp)
+                    }
+                    Text(
+                        text = "${variantIndex + 1}/${variants.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = {
+                            val next = (variantIndex + 1) % variants.size
+                            onSelectVariant(variants[next])
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) {
+                        Text("›", fontSize = 20.sp)
+                    }
+                }
                 IconButton(onClick = onRegenerate, modifier = Modifier.size(40.dp)) {
                     Icon(
                         Icons.Default.Refresh,
@@ -730,39 +853,82 @@ private fun CharacterMessage(
  * Оформляет ответ персонажа как в Character.AI: речь в кавычках — прямым текстом,
  * описание действий и мыслей вне кавычек — курсивом.
  */
-fun italicNarration(text: String): AnnotatedString {
-    val hasQuotes = text.any { it == '"' || it == '«' || it == '“' || it == '*' }
-    if (!hasQuotes) return AnnotatedString(text)
-    return buildItalicNarration(text)
-}
-
-private fun buildItalicNarration(text: String): AnnotatedString = buildAnnotatedString {
-    val italic = SpanStyle(fontStyle = FontStyle.Italic)
+fun italicNarration(text: String): AnnotatedString = buildAnnotatedString {
     var inQuote = false
     var quoteClose = '"'
     var inAsterisk = false
+    var inBold = false
+    var inCode = false
+    var lineHeader = false
+    var atLineStart = true
     val buffer = StringBuilder()
-    var bufferItalic = false
 
     fun flush() {
         if (buffer.isEmpty()) return
         val part = buffer.toString()
         buffer.setLength(0)
-        if (bufferItalic) {
-            withStyle(italic) { append(part) }
-        } else {
+        val style = SpanStyle(
+            fontStyle = if (!inQuote && !inAsterisk && !inCode) FontStyle.Italic else null,
+            fontWeight = if (inBold || lineHeader) FontWeight.Bold else null,
+            fontFamily = if (inCode) FontFamily.Monospace else null,
+        )
+        if (style == SpanStyle()) {
             append(part)
+        } else {
+            withStyle(style) { append(part) }
         }
     }
 
-    for (ch in text) {
-        val outsideQuote = !inQuote && !inAsterisk
-        if (outsideQuote != bufferItalic) {
+    var i = 0
+    while (i < text.length) {
+        val ch = text[i]
+        if (atLineStart && !inCode) {
+            atLineStart = false
+            if (ch == '#') {
+                var j = i
+                while (j < text.length && text[j] == '#') j++
+                if (j < text.length && text[j] == ' ') {
+                    flush()
+                    lineHeader = true
+                    i = j + 1
+                    continue
+                }
+            }
+        }
+        if (ch == '\n') {
             flush()
-            bufferItalic = outsideQuote
+            inAsterisk = false
+            lineHeader = false
+            atLineStart = true
+            buffer.append(ch)
+            i++
+            continue
+        }
+        if (inCode) {
+            if (ch == '`') {
+                flush()
+                inCode = false
+            } else {
+                buffer.append(ch)
+            }
+            i++
+            continue
+        }
+        if (ch == '`') {
+            flush()
+            inCode = true
+            i++
+            continue
+        }
+        if (ch == '*' && i + 1 < text.length && text[i + 1] == '*') {
+            flush()
+            inBold = !inBold
+            i += 2
+            continue
         }
         when {
             !inAsterisk && !inQuote && (ch == '"' || ch == '«' || ch == '“') -> {
+                flush()
                 inQuote = true
                 quoteClose = when (ch) {
                     '«' -> '»'
@@ -770,18 +936,68 @@ private fun buildItalicNarration(text: String): AnnotatedString = buildAnnotated
                     else -> '"'
                 }
                 buffer.append(ch)
+                i++
             }
             inQuote && ch == quoteClose -> {
+                flush()
                 inQuote = false
                 buffer.append(ch)
+                i++
             }
             !inQuote && ch == '*' -> {
+                flush()
                 inAsterisk = !inAsterisk
+                i++
             }
-            else -> buffer.append(ch)
+            else -> {
+                buffer.append(ch)
+                i++
+            }
         }
     }
     flush()
+}
+
+@Composable
+private fun StreamingMessage(character: Character, text: String) {
+    val rendered = remember(text) { italicNarration(text) }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(bottom = 6.dp),
+        ) {
+            Text(
+                text = character.name,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                shape = RoundedCornerShape(50),
+            ) {
+                Text(
+                    text = AI_BADGE,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+        }
+        Surface(
+            color = VLifePalette.BubbleAi,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = rendered,
+                style = MaterialTheme.typography.bodyMedium,
+                lineHeight = 22.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -1039,6 +1255,117 @@ private fun EditMessageDialog(
 }
 
 @Composable
+private fun ChatSearchBar(query: String, onQueryChange: (String) -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .height(40.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Default.Search,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(8.dp))
+            Box(modifier = Modifier.weight(1f)) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Поиск по сообщениям",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 15.sp,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PinnedMessagesDialog(
+    messages: List<ChatMessage>,
+    onOpen: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Закреплённые сообщения") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                messages.forEach { message ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpen(message.id) }
+                            .padding(vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = if (message.isUser) "Вы" else "Персонаж",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = message.content.ifBlank { "Изображение" }.replace('\n', ' '),
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть") }
+        },
+    )
+}
+
+private fun shareChat(
+    context: android.content.Context,
+    characterName: String,
+    messages: List<ChatMessage>,
+) {
+    val text = buildString {
+        append(characterName).append("\n\n")
+        messages.forEach { message ->
+            val speaker = if (message.isUser) "Вы" else characterName
+            val body = message.content.ifBlank {
+                if (message.imagePath.isNotBlank()) "[изображение]" else ""
+            }
+            if (body.isNotBlank()) append(speaker).append(": ").append(body).append("\n\n")
+        }
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text.trim())
+    }
+    try {
+        context.startActivity(Intent.createChooser(intent, "Поделиться чатом"))
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, "Не удалось открыть меню «Поделиться»", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
 private fun ChatInputBar(
     draft: String,
     onDraftChange: (String) -> Unit,
@@ -1210,6 +1537,7 @@ private fun CharacterPanel(
     onMemory: () -> Unit,
     onCustomize: () -> Unit,
     onOpenModel: () -> Unit,
+    onShare: () -> Unit,
     onClose: () -> Unit,
 ) {
     Surface(
@@ -1311,6 +1639,7 @@ private fun CharacterPanel(
                 onClick = onMemory,
             )
             PanelRow(icon = R.drawable.ic_tune, title = "Модель", value = modelLabel(selectedModel), onClick = onOpenModel)
+            PanelRow(icon = R.drawable.ic_chat, title = "Поделиться чатом", value = null, onClick = onShare)
             if (!character.isBuiltin) {
                 PanelRow(icon = R.drawable.ic_edit, title = "Настроить", value = null, onClick = onCustomize)
             }

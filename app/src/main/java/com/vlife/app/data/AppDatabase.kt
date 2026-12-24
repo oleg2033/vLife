@@ -54,6 +54,23 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         )
         db.execSQL("CREATE INDEX idx_messages_character ON messages(character_id, id)")
         createLorebookTable(db)
+        createVariantsTable(db)
+    }
+
+    /** Таблица вариантов ответа персонажа при перегенерации. */
+    private fun createVariantsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS message_variants (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                character_id INTEGER NOT NULL,
+                group_id INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_variants_group ON message_variants(character_id, group_id)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -84,6 +101,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         }
         if (oldVersion < 7) {
             ensureMessageFeedbackColumn(db)
+        }
+        if (oldVersion < 8) {
+            createVariantsTable(db)
         }
     }
 
@@ -222,6 +242,87 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         return writableDatabase.update("messages", values, "id = ?", arrayOf(messageId.toString())) > 0
     }
 
+    /** Сохраняет вариант ответа для группы (если такого текста ещё нет). */
+    fun addVariant(characterId: Long, groupId: Long, content: String) {
+        val text = content.trim()
+        if (text.isEmpty()) return
+        val db = writableDatabase
+        val exists = db.rawQuery(
+            "SELECT 1 FROM message_variants WHERE character_id = ? AND group_id = ? AND content = ? LIMIT 1",
+            arrayOf(characterId.toString(), groupId.toString(), text),
+        ).use { it.moveToFirst() }
+        if (exists) return
+        val values = ContentValues().apply {
+            put("character_id", characterId)
+            put("group_id", groupId)
+            put("content", text)
+            put("created_at", System.currentTimeMillis())
+        }
+        db.insert("message_variants", null, values)
+    }
+
+    /** Возвращает сохранённые варианты ответа в порядке создания. */
+    fun getVariants(characterId: Long, groupId: Long): List<String> {
+        val result = ArrayList<String>()
+        readableDatabase.query(
+            "message_variants",
+            arrayOf("content"),
+            "character_id = ? AND group_id = ?",
+            arrayOf(characterId.toString(), groupId.toString()),
+            null,
+            null,
+            "id ASC",
+        ).use { cursor ->
+            while (cursor.moveToNext()) result.add(cursor.getString(0))
+        }
+        return result
+    }
+
+    private fun clearVariants(db: SQLiteDatabase, characterId: Long) {
+        db.delete("message_variants", "character_id = ?", arrayOf(characterId.toString()))
+    }
+
+    /** Возвращает все пути к изображениям в базе (для чистки лишних файлов). */
+    fun getAllImagePaths(): List<String> {
+        val paths = ArrayList<String>()
+        readableDatabase.query(
+            "messages",
+            arrayOf("image_path"),
+            "image_path != ''",
+            null,
+            null,
+            null,
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val path = cursor.getString(0)
+                if (!path.isNullOrBlank()) paths.add(path)
+            }
+        }
+        return paths
+    }
+
+    /** Восстанавливает удалённое сообщение с прежним идентификатором (отмена удаления). */
+    fun restoreMessage(message: ChatMessage): Long {
+        val values = ContentValues().apply {
+            put("id", message.id)
+            put("character_id", message.characterId)
+            put("role", message.role)
+            put("content", message.content)
+            put("image_path", message.imagePath)
+            put("image_file_id", message.imageFileId)
+            put("pinned", if (message.pinned) 1 else 0)
+            put("feedback", message.feedback)
+            put("created_at", message.createdAt)
+        }
+        return writableDatabase.insertWithOnConflict(
+            "messages",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
     /** Сохраняет оценку ответа: 1 — нравится, -1 — не нравится, 0 — без оценки. */
     fun updateMessageFeedback(messageId: Long, feedback: Int): Boolean {
         val values = ContentValues().apply { put("feedback", feedback.coerceIn(-1, 1)) }
@@ -263,6 +364,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         val paths = collectImagePaths(db, "character_id = ? AND id > ?", args)
         val deleted = db.delete("messages", "character_id = ? AND id > ?", args)
         deleteImageFiles(paths)
+        clearVariants(db, characterId)
         return deleted
     }
 
@@ -293,6 +395,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 earlierArgs,
             )
             deleteImageFiles(earlierPaths)
+            clearVariants(db, characterId)
             val memoryValues = ContentValues().apply {
                 put("memory", "")
                 put("memory_covered", 0)
@@ -339,6 +442,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 val oldPaths = collectImagePaths(db, "character_id = ?", arrayOf(id.toString()))
                 db.delete("messages", "character_id = ?", arrayOf(id.toString()))
                 deleteImageFiles(oldPaths)
+                clearVariants(db, id)
                 db.delete("lorebook_entries", "character_id = ?", arrayOf(id.toString()))
                 updated = true
             } else {
@@ -393,6 +497,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             val oldPaths = collectImagePaths(db, "character_id = ?", arrayOf(characterId.toString()))
             db.delete("messages", "character_id = ?", arrayOf(characterId.toString()))
             deleteImageFiles(oldPaths)
+            clearVariants(db, characterId)
             // Новый чат начинает память с чистого листа.
             val memoryValues = ContentValues().apply {
                 put("memory", "")
@@ -535,6 +640,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             db.delete("lorebook_entries", "character_id = ?", arrayOf(id.toString()))
             db.delete("messages", "character_id = ?", arrayOf(id.toString()))
             deleteImageFiles(paths)
+            clearVariants(db, id)
             val deleted = db.delete("characters", "id = ? AND is_builtin = 0", arrayOf(id.toString()))
             db.setTransactionSuccessful()
             return deleted > 0
@@ -727,7 +833,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
 
     companion object {
         private const val DB_NAME = "vlife.db"
-        private const val DB_VERSION = 7
+        private const val DB_VERSION = 8
 
         private val CHARACTER_COLUMNS = arrayOf(
             "id",

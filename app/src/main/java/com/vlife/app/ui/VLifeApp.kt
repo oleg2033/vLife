@@ -2,6 +2,8 @@ package com.vlife.app.ui
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,7 +91,8 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
         resetToHome()
     }
 
-    when (route) {
+    Crossfade(targetState = route, animationSpec = tween(durationMillis = 200), label = "screen") { currentRoute ->
+    when (currentRoute) {
         ROUTE_HOME -> CharacterListScreen(
             characters = state.characters,
             loaded = state.loaded,
@@ -138,6 +141,13 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     isLoading = !isActive || state.messagesLoading,
                     isSending = character.id in state.sendingIds,
                     error = state.errors[character.id],
+                    streamingText = if (state.streamingCharacterId == character.id) state.streamingText else "",
+                    variants = if (isActive) state.variants else emptyList(),
+                    variantIndex = if (isActive) state.variantIndex else 0,
+                    draft = state.drafts[character.id].orEmpty(),
+                    pendingImage = state.pendingImages[character.id],
+                    onDraftChange = { text -> viewModel.updateDraft(character.id, text) },
+                    onPendingImageChange = { path -> viewModel.setPendingImage(character.id, path) },
                     selectedModel = state.selectedModel,
                     availableModels = state.availableModels,
                     modelsLoading = state.modelsLoading,
@@ -169,11 +179,16 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     onOpenSettings = { navigate(ROUTE_SETTINGS) },
                     onBack = { resetToHome() },
                     onCreateCharacter = { openNewCharacter() },
-                    onDeleteMessage = { messageId -> viewModel.deleteMessage(character.id, messageId) },
+                    onDeleteMessage = { messageId, onDeleted -> viewModel.deleteMessage(character.id, messageId, onDeleted) },
+                    onRestoreMessage = { message -> viewModel.restoreMessage(character.id, message) },
                     onEditMessage = { messageId, text -> viewModel.editMessage(character.id, messageId, text) },
                     onRewindToMessage = { messageId -> viewModel.rewindToMessage(character.id, messageId) },
                     onNewChatFromMessage = { messageId -> viewModel.newChatFromMessage(character.id, messageId) },
                     onPinMessage = { messageId, pinned -> viewModel.setMessagePinned(character.id, messageId, pinned) },
+                    onSelectVariant = { content ->
+                        val lastAssistant = state.messages.lastOrNull { !it.isUser }
+                        if (lastAssistant != null) viewModel.selectVariant(character.id, lastAssistant.id, content)
+                    },
                     onMessageFeedback = { messageId, value -> viewModel.setMessageFeedback(character.id, messageId, value) },
                 )
             }
@@ -325,5 +340,6 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             onSaveHistory = { callback -> viewModel.saveHistoryToDownloads(callback) },
             onLoadHistory = { callback -> viewModel.loadHistoryFromDownloads(callback) },
         )
+    }
     }
 }

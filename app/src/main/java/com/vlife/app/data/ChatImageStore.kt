@@ -69,6 +69,16 @@ object ChatImageStore {
         runCatching { fileFromPath(path).delete() }
     }
 
+    /** Удаляет файлы в папке чата, на которые больше не ссылается ни одно сообщение. */
+    fun deleteOrphans(context: Context, usedPaths: Collection<String>) {
+        val used = usedPaths.map { fileFromPath(it).absolutePath }.toSet()
+        runCatching {
+            imagesDir(context).listFiles()?.forEach { file ->
+                if (file.isFile && file.absolutePath !in used) file.delete()
+            }
+        }
+    }
+
     private fun calculateInSampleSize(width: Int, height: Int, maxSide: Int): Int {
         var sample = 1
         var w = width

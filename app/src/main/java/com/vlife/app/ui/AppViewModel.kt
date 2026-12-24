@@ -59,6 +59,16 @@ data class AppUiState(
     val lorebookCharacterId: Long? = null,
     val maxTokens: Int = GigaChatClient.DEFAULT_MAX_TOKENS,
     val lastUsage: TokenUsage? = null,
+    /** Персонаж, чей ответ сейчас печатается потоком. */
+    val streamingCharacterId: Long? = null,
+    val streamingText: String = "",
+    /** Черновики и прикреплённые картинки, сохранённые по персонажам. */
+    val drafts: Map<Long, String> = emptyMap(),
+    val pendingImages: Map<Long, String> = emptyMap(),
+    /** Варианты последнего ответа персонажа. */
+    val variantGroupId: Long = -1L,
+    val variants: List<String> = emptyList(),
+    val variantIndex: Int = 0,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -77,6 +87,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             val (characters, hasKey) = withContext(Dispatchers.IO) {
+                // Чистим файлы изображений, оставшиеся без сообщений после прошлых запусков.
+                ChatImageStore.deleteOrphans(application, db.getAllImagePaths())
                 db.getCharacters() to keyStore.hasApiKey()
             }
             val savedModel = prefs.getString(KEY_SELECTED_MODEL, null)
@@ -115,7 +127,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     messagesLoading = false,
                 )
             }
+            refreshVariants(characterId)
             reloadCharacters()
+        }
+    }
+
+    /** Сохраняет черновик сообщения для персонажа. */
+    fun updateDraft(characterId: Long, text: String) {
+        _uiState.update { state ->
+            if (text.isEmpty()) {
+                state.copy(drafts = state.drafts - characterId)
+            } else {
+                state.copy(drafts = state.drafts + (characterId to text))
+            }
+        }
+    }
+
+    /** Сохраняет или убирает прикреплённое изображение для персонажа. */
+    fun setPendingImage(characterId: Long, path: String?) {
+        _uiState.update { state ->
+            if (path.isNullOrBlank()) {
+                state.copy(pendingImages = state.pendingImages - characterId)
+            } else {
+                state.copy(pendingImages = state.pendingImages + (characterId to path))
+            }
         }
     }
 
@@ -180,7 +215,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             try {
                 val messages = withContext(Dispatchers.IO) {
-                    db.deleteLastAssistantMessage(characterId)
+                    val existing = db.getMessages(characterId)
+                    val last = existing.lastOrNull()
+                    if (last != null && !last.isUser) {
+                        val prevUser = existing.lastOrNull { it.isUser && it.id < last.id }
+                        db.addVariant(characterId, prevUser?.id ?: -1L, last.content)
+                        db.deleteLastAssistantMessage(characterId)
+                    }
                     db.getMessages(characterId)
                 }
                 _uiState.update { state ->
@@ -226,30 +267,76 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     state
                 }
             }
+            refreshVariants(characterId)
             reloadCharacters()
             onFinished(true)
         }
     }
 
     /**
-     * Удаляет сообщение из чата. Файл прикреплённого изображения тоже удаляется.
+     * Удаляет сообщение из чата. Файл изображения пока не удаляется:
+     * пользователь может отменить удаление. Лишние файлы чистятся при запуске.
      */
-    fun deleteMessage(characterId: Long, messageId: Long) {
-        if (characterId in _uiState.value.sendingIds) return
+    fun deleteMessage(characterId: Long, messageId: Long, onDeleted: (ChatMessage?) -> Unit = {}) {
+        if (characterId in _uiState.value.sendingIds) {
+            onDeleted(null)
+            return
+        }
+        viewModelScope.launch {
+            var deleted: ChatMessage? = null
+            try {
+                deleted = withContext(Dispatchers.IO) {
+                    val message = db.getMessage(messageId)
+                    if (message != null && message.characterId == characterId && db.deleteMessage(messageId)) {
+                        message
+                    } else {
+                        null
+                    }
+                }
+                if (deleted != null) refreshChatAfterEdit(characterId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                fail(characterId, ChatError("Не удалось удалить сообщение. Повторите попытку."))
+            }
+            onDeleted(deleted)
+        }
+    }
+
+    /** Возвращает удалённое сообщение на место (отмена удаления). */
+    fun restoreMessage(characterId: Long, message: ChatMessage) {
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
+                    if (db.getCharacter(characterId) != null) db.restoreMessage(message)
+                }
+                refreshChatAfterEdit(characterId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                fail(characterId, ChatError("Не удалось восстановить сообщение. Повторите попытку."))
+            }
+        }
+    }
+
+    /** Переключает последний ответ персонажа на другой сохранённый вариант. */
+    fun selectVariant(characterId: Long, messageId: Long, content: String) {
+        if (characterId in _uiState.value.sendingIds) return
+        viewModelScope.launch {
+            try {
+                val state = _uiState.value
+                withContext(Dispatchers.IO) {
                     val message = db.getMessage(messageId)
                     if (message != null && message.characterId == characterId) {
-                        db.deleteMessage(messageId)
-                        ChatImageStore.delete(message.imagePath)
+                        state.variants.forEach { db.addVariant(characterId, state.variantGroupId, it) }
+                        db.updateMessageContent(messageId, content)
                     }
                 }
                 refreshChatAfterEdit(characterId)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                fail(characterId, ChatError("Не удалось удалить сообщение. Повторите попытку."))
+                fail(characterId, ChatError("Не удалось сменить вариант ответа. Повторите попытку."))
             }
         }
     }
@@ -407,6 +494,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     }
+                    refreshVariants(activeId ?: -1L)
                     onFinished(
                         true,
                         "История загружена: добавлено ${summary.added}, обновлено ${summary.updated}.",
@@ -513,16 +601,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (deleted) {
-                val characters = withContext(Dispatchers.IO) { db.getCharacters() }
+                val characters = withContext(Dispatchers.IO) {
+                    ChatImageStore.deleteOrphans(getApplication(), db.getAllImagePaths())
+                    db.getCharacters()
+                }
                 _uiState.update { state ->
+                    val wasActive = state.activeCharacterId == id
                     state.copy(
                         characters = characters,
-                        messages = if (state.activeCharacterId == id) emptyList() else state.messages,
-                        activeCharacterId = if (state.activeCharacterId == id) null else state.activeCharacterId,
+                        messages = if (wasActive) emptyList() else state.messages,
+                        activeCharacterId = if (wasActive) null else state.activeCharacterId,
                         sendingIds = state.sendingIds - id,
                         errors = state.errors - id,
                         lorebook = if (state.lorebookCharacterId == id) emptyList() else state.lorebook,
                         lorebookCharacterId = if (state.lorebookCharacterId == id) null else state.lorebookCharacterId,
+                        drafts = state.drafts - id,
+                        pendingImages = state.pendingImages - id,
+                        streamingCharacterId = if (state.streamingCharacterId == id) null else state.streamingCharacterId,
+                        streamingText = if (state.streamingCharacterId == id) "" else state.streamingText,
+                        variants = if (wasActive) emptyList() else state.variants,
+                        variantIndex = if (wasActive) 0 else state.variantIndex,
                     )
                 }
             }
@@ -877,13 +975,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            val result = gigaChatClient.sendMessage(
+            _uiState.update { state ->
+                state.copy(streamingCharacterId = characterId, streamingText = "")
+            }
+            val streamed = StringBuilder()
+            val result = gigaChatClient.sendMessageStream(
                 apiKey = config.apiKey,
                 systemPrompt = character.systemInstruction(lorebook, history),
                 history = history,
                 model = config.model,
                 maxTokens = _uiState.value.maxTokens,
-            )
+            ) { chunk ->
+                streamed.append(chunk)
+                val text = streamed.toString()
+                _uiState.update { state ->
+                    if (state.streamingCharacterId == characterId) state.copy(streamingText = text) else state
+                }
+            }
             recordUsage(result.usage)
             val reply = result.content
 
@@ -893,9 +1001,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             _uiState.update { state ->
+                val wasStreaming = state.streamingCharacterId == characterId
                 state.copy(
                     sendingIds = state.sendingIds - characterId,
                     errors = state.errors - characterId,
+                    streamingCharacterId = if (wasStreaming) null else state.streamingCharacterId,
+                    streamingText = if (wasStreaming) "" else state.streamingText,
                     messages = if (updatedMessages != null && state.activeCharacterId == characterId) {
                         updatedMessages
                     } else {
@@ -903,6 +1014,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     },
                 )
             }
+            refreshVariants(characterId)
             reloadCharacters()
             // Если старых сообщений накопилось много, обновляем память в фоне.
             maybeAutoSummarize(characterId, config)
@@ -1008,11 +1120,50 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun fail(characterId: Long, error: ChatError) {
-        _uiState.update {
-            it.copy(
-                sendingIds = it.sendingIds - characterId,
-                errors = it.errors + (characterId to error),
+        _uiState.update { state ->
+            val wasStreaming = state.streamingCharacterId == characterId
+            state.copy(
+                sendingIds = state.sendingIds - characterId,
+                errors = state.errors + (characterId to error),
+                streamingCharacterId = if (wasStreaming) null else state.streamingCharacterId,
+                streamingText = if (wasStreaming) "" else state.streamingText,
             )
+        }
+    }
+
+    /**
+     * Обновляет список вариантов последнего ответа персонажа:
+     * сохранённые варианты плюс текущий текст сообщения.
+     */
+    private suspend fun refreshVariants(characterId: Long) {
+        try {
+            val loaded = withContext(Dispatchers.IO) {
+                val messages = db.getMessages(characterId)
+                val last = messages.lastOrNull()
+                if (last == null || last.isUser) {
+                    return@withContext null
+                }
+                val groupId = messages.lastOrNull { it.isUser && it.id < last.id }?.id ?: -1L
+                val stored = db.getVariants(characterId, groupId)
+                val list = if (last.content in stored) stored else stored + last.content
+                Triple(groupId, list, list.indexOf(last.content).coerceAtLeast(0))
+            }
+            _uiState.update { state ->
+                if (state.activeCharacterId != characterId) return@update state
+                if (loaded == null) {
+                    state.copy(variantGroupId = -1L, variants = emptyList(), variantIndex = 0)
+                } else {
+                    state.copy(
+                        variantGroupId = loaded.first,
+                        variants = loaded.second,
+                        variantIndex = loaded.third,
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Варианты не критичны.
         }
     }
 
@@ -1034,6 +1185,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 state.copy(errors = state.errors - characterId)
             }
         }
+        refreshVariants(characterId)
         reloadCharacters()
         autoBackupIfAllowed()
     }
