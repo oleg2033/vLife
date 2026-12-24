@@ -32,7 +32,8 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 is_builtin INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 memory TEXT NOT NULL DEFAULT '',
-                memory_covered INTEGER NOT NULL DEFAULT 0
+                memory_covered INTEGER NOT NULL DEFAULT 0,
+                scene TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -104,6 +105,23 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         }
         if (oldVersion < 8) {
             createVariantsTable(db)
+        }
+        if (oldVersion < 9) {
+            ensureCharacterSceneColumn(db)
+        }
+    }
+
+    /** Добавляет колонку начальной сцены чата в characters, если её ещё нет. */
+    private fun ensureCharacterSceneColumn(db: SQLiteDatabase) {
+        val existing = HashSet<String>()
+        db.rawQuery("PRAGMA table_info(characters)", null).use { cursor ->
+            val nameIndex = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIndex >= 0) existing.add(cursor.getString(nameIndex))
+            }
+        }
+        if ("scene" !in existing) {
+            db.execSQL("ALTER TABLE characters ADD COLUMN scene TEXT NOT NULL DEFAULT ''")
         }
     }
 
@@ -399,6 +417,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             val memoryValues = ContentValues().apply {
                 put("memory", "")
                 put("memory_covered", 0)
+                put("scene", "")
             }
             db.update("characters", memoryValues, "id = ?", arrayOf(characterId.toString()))
             db.setTransactionSuccessful()
@@ -437,6 +456,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     put("author", author)
                     put("memory", data.memory)
                     put("memory_covered", data.memoryCovered.coerceAtLeast(0))
+                    put("scene", data.scene)
                 }
                 db.update("characters", values, "id = ?", arrayOf(id.toString()))
                 val oldPaths = collectImagePaths(db, "character_id = ?", arrayOf(id.toString()))
@@ -459,6 +479,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 val values = ContentValues().apply {
                     put("memory", data.memory)
                     put("memory_covered", data.memoryCovered.coerceAtLeast(0))
+                    put("scene", data.scene)
                 }
                 db.update("characters", values, "id = ?", arrayOf(id.toString()))
                 updated = false
@@ -498,10 +519,11 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             db.delete("messages", "character_id = ?", arrayOf(characterId.toString()))
             deleteImageFiles(oldPaths)
             clearVariants(db, characterId)
-            // Новый чат начинает память с чистого листа.
+            // Новый чат начинает память и сцену с чистого листа.
             val memoryValues = ContentValues().apply {
                 put("memory", "")
                 put("memory_covered", 0)
+                put("scene", "")
             }
             db.update("characters", memoryValues, "id = ?", arrayOf(characterId.toString()))
             if (character.greeting.isNotBlank()) {
@@ -652,6 +674,12 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
     /** Сохраняет путь к файлу аватара персонажа. */
     fun updateAvatar(characterId: Long, avatar: String): Boolean {
         val values = ContentValues().apply { put("avatar", avatar) }
+        return writableDatabase.update("characters", values, "id = ?", arrayOf(characterId.toString())) > 0
+    }
+
+    /** Сохраняет начальную сцену чата (место, положение персонажей, время действия). */
+    fun updateScene(characterId: Long, scene: String): Boolean {
+        val values = ContentValues().apply { put("scene", scene.trim()) }
         return writableDatabase.update("characters", values, "id = ?", arrayOf(characterId.toString())) > 0
     }
 
@@ -809,6 +837,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         messageCount = getInt(getColumnIndexOrThrow("message_count")),
         memory = getString(getColumnIndexOrThrow("memory")),
         memoryCovered = getInt(getColumnIndexOrThrow("memory_covered")),
+        scene = getString(getColumnIndexOrThrow("scene")),
     )
 
     private fun Cursor.toMessage(): ChatMessage = ChatMessage(
@@ -833,7 +862,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
 
     companion object {
         private const val DB_NAME = "vlife.db"
-        private const val DB_VERSION = 8
+        private const val DB_VERSION = 9
 
         private val CHARACTER_COLUMNS = arrayOf(
             "id",
@@ -849,6 +878,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             "(SELECT COUNT(*) FROM messages m WHERE m.character_id = characters.id) AS message_count",
             "memory",
             "memory_covered",
+            "scene",
         )
         private val MESSAGE_COLUMNS = arrayOf(
             "id", "character_id", "role", "content", "created_at", "image_path", "image_file_id", "pinned", "feedback",

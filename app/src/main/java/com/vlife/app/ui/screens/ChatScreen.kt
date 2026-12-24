@@ -135,6 +135,8 @@ fun ChatScreen(
     variantIndex: Int,
     draft: String,
     pendingImage: String?,
+    scene: String,
+    onSaveScene: (String) -> Unit,
     onDraftChange: (String) -> Unit,
     onPendingImageChange: (String?) -> Unit,
     selectedModel: String?,
@@ -168,6 +170,7 @@ fun ChatScreen(
     var searchOpen by rememberSaveable(character.id) { mutableStateOf(false) }
     var searchQuery by rememberSaveable(character.id) { mutableStateOf("") }
     var showPinnedList by rememberSaveable(character.id) { mutableStateOf(false) }
+    var sceneDialogOpen by rememberSaveable(character.id) { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val clipboard = LocalClipboardManager.current
     val menuMessage = messages.firstOrNull { it.id == menuMessageId }
@@ -220,7 +223,8 @@ fun ChatScreen(
         val q = searchQuery.trim()
         messages.filter { it.content.contains(q, ignoreCase = true) }
     }
-    val extraItems = (if (isSending) 1 else 0) + (if (error != null) 1 else 0)
+    val extraItems = (if (isSending) 1 else 0) + (if (error != null) 1 else 0) +
+        (if (searchQuery.isBlank()) 1 else 0)
     val totalItems = displayedMessages.size + extraItems
 
     // Прокручиваем вниз, только если пользователь и так внизу.
@@ -355,6 +359,15 @@ fun ChatScreen(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
+                            if (searchQuery.isBlank()) {
+                                item(key = "scene_card") {
+                                    SceneCard(
+                                        scene = scene,
+                                        isNewChat = messages.size <= 1,
+                                        onClick = { sceneDialogOpen = true },
+                                    )
+                                }
+                            }
                             if (searchQuery.isNotBlank() && displayedMessages.isEmpty()) {
                                 item(key = "search_empty") {
                                     Text(
@@ -480,6 +493,10 @@ fun ChatScreen(
                         onRefreshModels()
                         showModelPicker = true
                     },
+                    onScene = {
+                        panelOpen = false
+                        sceneDialogOpen = true
+                    },
                     onShare = {
                         panelOpen = false
                         shareChat(context, character.name, messages)
@@ -557,11 +574,25 @@ fun ChatScreen(
             messages = messages.filter { it.pinned },
             onOpen = { id ->
                 showPinnedList = false
-                val list = if (searchQuery.isBlank()) messages else displayedMessages
+                val searching = searchQuery.isNotBlank()
+                val list = if (!searching) messages else displayedMessages
                 val index = list.indexOfFirst { it.id == id }
-                if (index >= 0) scope.launch { listState.animateScrollToItem(index) }
+                if (index >= 0) {
+                    scope.launch { listState.animateScrollToItem(index + if (searching) 0 else 1) }
+                }
             },
             onDismiss = { showPinnedList = false },
+        )
+    }
+
+    if (sceneDialogOpen) {
+        SceneDialog(
+            initial = scene,
+            onDismiss = { sceneDialogOpen = false },
+            onSave = { value ->
+                sceneDialogOpen = false
+                onSaveScene(value)
+            },
         )
     }
 }
@@ -1255,6 +1286,104 @@ private fun EditMessageDialog(
 }
 
 @Composable
+private fun SceneCard(scene: String, isNewChat: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "СИСТЕМНОЕ СООБЩЕНИЕ · НАЧАЛЬНАЯ СЦЕНА",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.Default.Edit,
+                    contentDescription = "Изменить сцену",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            if (scene.isNotBlank()) {
+                Text(
+                    text = scene,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            } else {
+                Text(
+                    text = if (isNewChat) {
+                        "Нажмите, чтобы описать место действия, положение персонажей и время. " +
+                            "Персонаж будет учитывать это в ответах."
+                    } else {
+                        "Сцена не задана. Нажмите, чтобы описать место, положение персонажей и время."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SceneDialog(
+    initial: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var text by remember(initial) { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Начальная сцена") },
+        text = {
+            Column {
+                Text(
+                    text = "Опишите, где происходит действие, как расположены персонажи и какое сейчас время. " +
+                        "Это системное сообщение в начале чата: персонаж учитывает его в ответах.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = {
+                        Text("Например: «Поздний вечер, дождь. Мы сидим в маленькой кофейне у вокзала…»")
+                    },
+                    minLines = 4,
+                    maxLines = 10,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(text.trim()) },
+                enabled = text.isNotBlank(),
+            ) {
+                Text("Сохранить")
+            }
+        },
+        dismissButton = {
+            Row {
+                if (initial.isNotBlank()) {
+                    TextButton(onClick = { onSave("") }) { Text("Очистить") }
+                }
+                TextButton(onClick = onDismiss) { Text("Отмена") }
+            }
+        },
+    )
+}
+
+@Composable
 private fun ChatSearchBar(query: String, onQueryChange: (String) -> Unit) {
     Surface(
         shape = RoundedCornerShape(50),
@@ -1537,6 +1666,7 @@ private fun CharacterPanel(
     onMemory: () -> Unit,
     onCustomize: () -> Unit,
     onOpenModel: () -> Unit,
+    onScene: () -> Unit,
     onShare: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1639,6 +1769,12 @@ private fun CharacterPanel(
                 onClick = onMemory,
             )
             PanelRow(icon = R.drawable.ic_tune, title = "Модель", value = modelLabel(selectedModel), onClick = onOpenModel)
+            PanelRow(
+                icon = R.drawable.ic_edit,
+                title = "Начальная сцена",
+                value = if (character.scene.isNotBlank()) "задана" else null,
+                onClick = onScene,
+            )
             PanelRow(icon = R.drawable.ic_chat, title = "Поделиться чатом", value = null, onClick = onShare)
             if (!character.isBuiltin) {
                 PanelRow(icon = R.drawable.ic_edit, title = "Настроить", value = null, onClick = onCustomize)

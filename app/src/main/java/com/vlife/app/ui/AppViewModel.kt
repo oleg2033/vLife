@@ -412,6 +412,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Сохраняет начальную сцену чата: место, положение персонажей, время действия. */
+    fun saveScene(characterId: Long, scene: String) {
+        viewModelScope.launch {
+            val updated = try {
+                withContext(Dispatchers.IO) { db.updateScene(characterId, scene) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (updated) {
+                reloadCharacters()
+                autoBackupIfAllowed()
+            }
+        }
+    }
+
     /** Удаляет ключ API с устройства. */
     fun clearApiKey() {
         viewModelScope.launch {

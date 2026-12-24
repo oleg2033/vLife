@@ -52,6 +52,8 @@ data class Character(
     val messageCount: Int = 0,
     val memory: String = "",
     val memoryCovered: Int = 0,
+    /** Начальная сцена чата: место, положение персонажей, время действия. */
+    val scene: String = "",
 )
 
 data class LorebookEntry(
@@ -124,6 +126,13 @@ fun Character.systemInstruction(
     }
     builder.append(" Пиши на русском языке, оставайся в образе и не упоминай, что ты ИИ или языковая модель.")
     builder.append(" Речь персонажа бери в кавычки, а описание действий и мыслей пиши без кавычек.")
+
+    val sceneText = scene.trim()
+    if (sceneText.isNotBlank()) {
+        builder.append("\n\nНачальная сцена: где происходит действие, как расположены персонажи и какое сейчас время. ")
+        builder.append("Учитывай её и не противоречь ей:\n")
+        builder.append(sceneText.take(MAX_SCENE_CHARS))
+    }
 
     val memoryText = memory.trim()
     if (memoryText.isNotBlank()) {
@@ -228,3 +237,4 @@ private const val LOREBOOK_CONTEXT_MESSAGES = 4
 private const val MAX_LOREBOOK_CHARS = 6000
 private const val MIN_LOREBOOK_ENTRY_CHARS = 200
 private const val MAX_DESCRIPTION_CHARS = 1200
+private const val MAX_SCENE_CHARS = 2000

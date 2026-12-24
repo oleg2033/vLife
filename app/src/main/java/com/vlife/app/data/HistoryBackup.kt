@@ -31,6 +31,7 @@ data class BackupCharacter(
     val author: String,
     val memory: String,
     val memoryCovered: Int,
+    val scene: String,
     val lorebook: List<LorebookEntryDraft>,
     val messages: List<BackupMessage>,
 )
@@ -139,6 +140,7 @@ object HistoryBackup {
             characterObj.put("author", character.author)
             characterObj.put("memory", character.memory)
             characterObj.put("memoryCovered", character.memoryCovered)
+            characterObj.put("scene", character.scene)
 
             val lorebookArray = JSONArray()
             db.getLorebook(character.id).forEach { entry ->
@@ -240,6 +242,7 @@ object HistoryBackup {
                     author = obj.optString("author").ifBlank { BUILT_IN_AUTHOR },
                     memory = obj.optString("memory"),
                     memoryCovered = obj.optInt("memoryCovered", 0),
+                    scene = obj.optString("scene"),
                     lorebook = lorebook,
                     messages = messages,
                 ),
