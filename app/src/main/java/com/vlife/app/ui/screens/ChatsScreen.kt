@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vlife.app.data.Character
+import com.vlife.app.data.messagesCountText
 import com.vlife.app.ui.components.BottomTab
 import com.vlife.app.ui.components.CharacterAvatar
 import com.vlife.app.ui.components.VLifeBottomBar
@@ -125,7 +126,7 @@ fun ChatsScreen(
                                         )
                                     }
                                     Text(
-                                        text = "${character.messageCount} сообщ.",
+                                        text = messagesCountText(character.messageCount),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(start = 8.dp),

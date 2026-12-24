@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Номер сборки растёт на каждом запуске GitHub Actions.
+val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+
 android {
     namespace = "com.vlife.app"
     compileSdk = 35
@@ -13,8 +16,8 @@ android {
         applicationId = "com.vlife.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = buildNumber
+        versionName = "1.0.$buildNumber"
 
         ndk {
             // Приложение собирается только для 32-битных ARM-устройств.
@@ -28,6 +31,9 @@ android {
         }
         release {
             isMinifyEnabled = false
+            // Подпись отладочным ключом: релизный APK можно установить сразу,
+            // без отдельного ключа подписи в репозитории.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

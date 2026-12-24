@@ -25,6 +25,11 @@ class SecureKeyStore(context: Context) {
         prefs.edit().putString(KEY_API, key).apply()
     }
 
+    /** Удаляет ключ API с устройства. */
+    fun clearApiKey() {
+        prefs.edit().remove(KEY_API).apply()
+    }
+
     @Suppress("DEPRECATION")
     private fun createPrefs(): SharedPreferences {
         return try {

@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vlife.app.data.AI_BADGE
 import com.vlife.app.data.Character
+import com.vlife.app.data.messagesCountText
 import com.vlife.app.ui.components.BottomTab
 import com.vlife.app.ui.components.CharacterArt
 import com.vlife.app.ui.components.VLifeBottomBar
@@ -119,9 +120,6 @@ fun CharacterListScreen(
                         imageVector = if (searchOpen) Icons.Default.Close else Icons.Default.Search,
                         contentDescription = if (searchOpen) "Закрыть поиск" else "Поиск",
                     )
-                }
-                IconButton(onClick = onOpenSettings) {
-                    Icon(Icons.Default.Settings, contentDescription = "Настройки")
                 }
             }
 
@@ -372,7 +370,7 @@ private fun CharacterGridCard(
                     )
                     Spacer(Modifier.height(5.dp))
                     Text(
-                        text = "○ ${character.messageCount}",
+                        text = messagesCountText(character.messageCount),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

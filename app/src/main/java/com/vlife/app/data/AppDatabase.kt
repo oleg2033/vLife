@@ -46,6 +46,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 image_path TEXT NOT NULL DEFAULT '',
                 image_file_id TEXT NOT NULL DEFAULT '',
                 pinned INTEGER NOT NULL DEFAULT 0,
+                feedback INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 FOREIGN KEY(character_id) REFERENCES characters(id) ON DELETE CASCADE
             )
@@ -80,6 +81,23 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         }
         if (oldVersion < 6) {
             ensureMessagePinnedColumn(db)
+        }
+        if (oldVersion < 7) {
+            ensureMessageFeedbackColumn(db)
+        }
+    }
+
+    /** Добавляет колонку с оценкой ответа в messages, если её ещё нет. */
+    private fun ensureMessageFeedbackColumn(db: SQLiteDatabase) {
+        val existing = HashSet<String>()
+        db.rawQuery("PRAGMA table_info(messages)", null).use { cursor ->
+            val nameIndex = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIndex >= 0) existing.add(cursor.getString(nameIndex))
+            }
+        }
+        if ("feedback" !in existing) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN feedback INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -204,6 +222,12 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         return writableDatabase.update("messages", values, "id = ?", arrayOf(messageId.toString())) > 0
     }
 
+    /** Сохраняет оценку ответа: 1 — нравится, -1 — не нравится, 0 — без оценки. */
+    fun updateMessageFeedback(messageId: Long, feedback: Int): Boolean {
+        val values = ContentValues().apply { put("feedback", feedback.coerceIn(-1, 1)) }
+        return writableDatabase.update("messages", values, "id = ?", arrayOf(messageId.toString())) > 0
+    }
+
     fun getMessage(id: Long): ChatMessage? {
         readableDatabase.query(
             "messages",
@@ -233,12 +257,14 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
     }
 
     /** Удаляет все сообщения персонажа после указанного (перемотка назад). */
-    fun deleteMessagesAfter(characterId: Long, messageId: Long): Int =
-        writableDatabase.delete(
-            "messages",
-            "character_id = ? AND id > ?",
-            arrayOf(characterId.toString(), messageId.toString()),
-        )
+    fun deleteMessagesAfter(characterId: Long, messageId: Long): Int {
+        val db = writableDatabase
+        val args = arrayOf(characterId.toString(), messageId.toString())
+        val paths = collectImagePaths(db, "character_id = ? AND id > ?", args)
+        val deleted = db.delete("messages", "character_id = ? AND id > ?", args)
+        deleteImageFiles(paths)
+        return deleted
+    }
 
     /**
      * Начинает новый чат с выбранного сообщения: удаляет все более ранние
@@ -259,11 +285,14 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 "1",
             ).use { it.moveToFirst() }
             if (!exists) return false
+            val earlierArgs = arrayOf(characterId.toString(), messageId.toString())
+            val earlierPaths = collectImagePaths(db, "character_id = ? AND id < ?", earlierArgs)
             db.delete(
                 "messages",
                 "character_id = ? AND id < ?",
-                arrayOf(characterId.toString(), messageId.toString()),
+                earlierArgs,
             )
+            deleteImageFiles(earlierPaths)
             val memoryValues = ContentValues().apply {
                 put("memory", "")
                 put("memory_covered", 0)
@@ -307,7 +336,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     put("memory_covered", data.memoryCovered.coerceAtLeast(0))
                 }
                 db.update("characters", values, "id = ?", arrayOf(id.toString()))
+                val oldPaths = collectImagePaths(db, "character_id = ?", arrayOf(id.toString()))
                 db.delete("messages", "character_id = ?", arrayOf(id.toString()))
+                deleteImageFiles(oldPaths)
                 db.delete("lorebook_entries", "character_id = ?", arrayOf(id.toString()))
                 updated = true
             } else {
@@ -339,6 +370,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     content = message.content,
                     createdAt = message.createdAt,
                     pinned = message.pinned,
+                    imagePath = message.imagePath,
                 )
             }
             db.setTransactionSuccessful()
@@ -358,7 +390,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         db.beginTransaction()
         try {
             val character = getCharacter(characterId) ?: return false
+            val oldPaths = collectImagePaths(db, "character_id = ?", arrayOf(characterId.toString()))
             db.delete("messages", "character_id = ?", arrayOf(characterId.toString()))
+            deleteImageFiles(oldPaths)
             // Новый чат начинает память с чистого листа.
             val memoryValues = ContentValues().apply {
                 put("memory", "")
@@ -395,7 +429,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 if (cursor.moveToFirst()) cursor.getString(1) to cursor.getLong(0) else null
             }
             if (last == null || last.first != ROLE_ASSISTANT) return false
+            val lastPaths = collectImagePaths(db, "id = ?", arrayOf(last.second.toString()))
             db.delete("messages", "id = ?", arrayOf(last.second.toString()))
+            deleteImageFiles(lastPaths)
             db.setTransactionSuccessful()
             return true
         } finally {
@@ -495,8 +531,10 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             val character = getCharacter(id) ?: return false
             if (character.isBuiltin) return false
 
+            val paths = collectImagePaths(db, "character_id = ?", arrayOf(id.toString()))
             db.delete("lorebook_entries", "character_id = ?", arrayOf(id.toString()))
             db.delete("messages", "character_id = ?", arrayOf(id.toString()))
+            deleteImageFiles(paths)
             val deleted = db.delete("characters", "id = ? AND is_builtin = 0", arrayOf(id.toString()))
             db.setTransactionSuccessful()
             return deleted > 0
@@ -622,15 +660,34 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         content: String,
         createdAt: Long = System.currentTimeMillis(),
         pinned: Boolean = false,
+        imagePath: String = "",
     ): Long {
         val values = ContentValues().apply {
             put("character_id", characterId)
             put("role", role)
             put("content", content)
+            put("image_path", imagePath)
             put("pinned", if (pinned) 1 else 0)
             put("created_at", createdAt)
         }
         return db.insertOrThrow("messages", null, values)
+    }
+
+    /** Возвращает пути к файлам изображений сообщений по условию отбора. */
+    private fun collectImagePaths(db: SQLiteDatabase, where: String, args: Array<String>): List<String> {
+        val paths = ArrayList<String>()
+        db.query("messages", arrayOf("image_path"), where, args, null, null, null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val path = cursor.getString(0)
+                if (!path.isNullOrBlank()) paths.add(path)
+            }
+        }
+        return paths
+    }
+
+    /** Удаляет файлы изображений, которые больше не нужны после удаления сообщений. */
+    private fun deleteImageFiles(paths: List<String>) {
+        paths.forEach { path -> ChatImageStore.delete(path) }
     }
 
     private fun Cursor.toCharacter(): Character = Character(
@@ -657,6 +714,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         imagePath = getString(getColumnIndexOrThrow("image_path")),
         imageFileId = getString(getColumnIndexOrThrow("image_file_id")),
         pinned = getInt(getColumnIndexOrThrow("pinned")) == 1,
+        feedback = getInt(getColumnIndexOrThrow("feedback")),
     )
 
     private fun Cursor.toLorebookEntry(): LorebookEntry = LorebookEntry(
@@ -669,7 +727,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
 
     companion object {
         private const val DB_NAME = "vlife.db"
-        private const val DB_VERSION = 6
+        private const val DB_VERSION = 7
 
         private val CHARACTER_COLUMNS = arrayOf(
             "id",
@@ -687,7 +745,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             "memory_covered",
         )
         private val MESSAGE_COLUMNS = arrayOf(
-            "id", "character_id", "role", "content", "created_at", "image_path", "image_file_id", "pinned",
+            "id", "character_id", "role", "content", "created_at", "image_path", "image_file_id", "pinned", "feedback",
         )
         private val LOREBOOK_COLUMNS = arrayOf(
             "id", "character_id", "title", "keys", "content",

@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vlife.app.data.Character
+import java.util.Calendar
 
 /**
  * Группирует чаты по дате последнего сообщения, как в Character.AI.
@@ -54,7 +55,14 @@ fun groupCharactersByDate(
     now: Long = System.currentTimeMillis(),
 ): List<Pair<String, List<Character>>> {
     val day = 24L * 60L * 60L * 1000L
-    val todayStart = now - ((now + 3 * 60 * 60 * 1000L) % day)
+    // Начало сегодняшнего дня по локальному часовому поясу устройства.
+    val todayStart = Calendar.getInstance().apply {
+        timeInMillis = now
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
     val sorted = characters.filter { it.lastMessageAt > 0 }.sortedByDescending { it.lastMessageAt }
     val groups = LinkedHashMap<String, MutableList<Character>>()
     sorted.forEach { character ->
@@ -227,37 +235,7 @@ fun ChatsDrawerContent(
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .clickable { onOpenSettings() }
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CharacterAvatar(emoji = "🙂", seed = 42L, size = 36.dp)
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Вы",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "Настройки и ключ API",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Icon(
-                Icons.Default.Settings,
-                contentDescription = "Настройки",
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(10.dp).navigationBarsPadding())
     }
 }
 
@@ -325,12 +303,6 @@ private fun DrawerChatRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
-            )
-            Icon(
-                Icons.Default.MoreVert,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

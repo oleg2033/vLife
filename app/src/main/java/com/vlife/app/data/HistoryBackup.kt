@@ -17,6 +17,8 @@ data class BackupMessage(
     val content: String,
     val createdAt: Long,
     val pinned: Boolean,
+    /** Ссылка (путь) к файлу изображения на устройстве. Сам файл в копию не входит. */
+    val imagePath: String = "",
 )
 
 /** Персонаж со всей перепиской и Lorebook в резервной копии истории. */
@@ -42,7 +44,8 @@ data class ImportSummary(
  * Сохраняет и загружает историю всех чатов в файл
  * /storage/emulated/0/Download/vLife/vlife-history.json.
  * Формат — читаемый JSON: персонажи, их сообщения, память и Lorebook.
- * Изображения (фото в сообщениях и аватары-фото) в файл не входят.
+ * Изображения не копируются в файл: для сообщений сохраняется только
+ * ссылка (путь) на файл изображения на устройстве. Аватары-фото в файл не входят.
  */
 object HistoryBackup {
 
@@ -79,6 +82,7 @@ object HistoryBackup {
         val file = backupFile()
         val temp = File(dir, "$FILE_NAME.tmp")
         temp.writeText(root.toString(2), Charsets.UTF_8)
+        // Никаких данных сверх JSON: размер файла зависит только от длины текста.
         if (file.exists() && !file.delete()) {
             temp.delete()
             throw IllegalStateException("Не удалось перезаписать файл истории.")
@@ -153,6 +157,7 @@ object HistoryBackup {
                 messageObj.put("content", message.content)
                 messageObj.put("createdAt", message.createdAt)
                 messageObj.put("pinned", message.pinned)
+                messageObj.put("imagePath", message.imagePath)
                 messagesArray.put(messageObj)
             }
             characterObj.put("messages", messagesArray)
@@ -220,6 +225,7 @@ object HistoryBackup {
                             createdAt = message.optLong("createdAt", 0L)
                                 .takeIf { it > 0L } ?: System.currentTimeMillis(),
                             pinned = message.optBoolean("pinned", false),
+                            imagePath = message.optString("imagePath"),
                         ),
                     )
                 }

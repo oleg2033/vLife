@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Результат проверки ключа API перед сохранением. */
@@ -68,6 +70,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(AppUiState())
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
+
+    /** Не даёт двум автосохранениям одновременно писать один и тот же файл. */
+    private val backupMutex = Mutex()
 
     init {
         viewModelScope.launch {
@@ -296,6 +301,52 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (_: Exception) {
                 fail(characterId, ChatError("Не удалось начать новый чат. Повторите попытку."))
+            }
+        }
+    }
+
+    /** Сохраняет оценку ответа: 1 — нравится, -1 — не нравится, 0 — сброс. */
+    fun setMessageFeedback(characterId: Long, messageId: Long, value: Int) {
+        val feedback = value.coerceIn(-1, 1)
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val message = db.getMessage(messageId)
+                    if (message != null && message.characterId == characterId) {
+                        db.updateMessageFeedback(messageId, feedback)
+                    }
+                }
+                refreshMessagesIfActive(characterId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Оценка не критична: тихо игнорируем ошибку.
+            }
+        }
+    }
+
+    /** Удаляет ключ API с устройства. */
+    fun clearApiKey() {
+        viewModelScope.launch {
+            val cleared = try {
+                withContext(Dispatchers.IO) {
+                    keyStore.clearApiKey()
+                    gigaChatClient.invalidateToken()
+                }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (cleared) {
+                _uiState.update {
+                    it.copy(
+                        hasApiKey = false,
+                        availableModels = emptyList(),
+                        modelsError = null,
+                    )
+                }
             }
         }
     }
@@ -993,10 +1044,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun autoBackupIfAllowed() {
         try {
-            withContext(Dispatchers.IO) {
-                val app = getApplication<Application>()
-                if (HistoryBackup.hasAccess(app)) {
-                    HistoryBackup.save(app, db)
+            backupMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    val app = getApplication<Application>()
+                    if (HistoryBackup.hasAccess(app)) {
+                        HistoryBackup.save(app, db)
+                    }
                 }
             }
         } catch (e: CancellationException) {

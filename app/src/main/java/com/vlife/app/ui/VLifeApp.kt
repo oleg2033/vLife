@@ -174,6 +174,7 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     onRewindToMessage = { messageId -> viewModel.rewindToMessage(character.id, messageId) },
                     onNewChatFromMessage = { messageId -> viewModel.newChatFromMessage(character.id, messageId) },
                     onPinMessage = { messageId, pinned -> viewModel.setMessagePinned(character.id, messageId, pinned) },
+                    onMessageFeedback = { messageId, value -> viewModel.setMessageFeedback(character.id, messageId, value) },
                 )
             }
         }
@@ -317,6 +318,7 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             onSaveKey = { key, onResult ->
                 viewModel.verifyAndSaveApiKey(key) { result -> onResult(result) }
             },
+            onClearKey = { viewModel.clearApiKey() },
             onSelectModel = { model -> viewModel.selectModel(model) },
             onRefreshModels = { viewModel.refreshModels() },
             onMaxTokensChange = { tokens -> viewModel.selectMaxTokens(tokens) },

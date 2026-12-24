@@ -93,6 +93,7 @@ fun SettingsScreen(
     lastUsage: TokenUsage?,
     onBack: () -> Unit,
     onSaveKey: (String, (KeyCheckResult) -> Unit) -> Unit,
+    onClearKey: () -> Unit,
     onSelectModel: (String?) -> Unit,
     onRefreshModels: () -> Unit,
     onMaxTokensChange: (Int) -> Unit,
@@ -107,6 +108,7 @@ fun SettingsScreen(
     var maxTokensDraft by remember(maxTokens) { mutableFloatStateOf(maxTokens.toFloat()) }
     var historyBusy by remember { mutableStateOf(false) }
     var showLoadConfirm by remember { mutableStateOf(false) }
+    var showClearKeyConfirm by remember { mutableStateOf(false) }
     var pendingStorageAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val uriHandler = LocalUriHandler.current
@@ -263,6 +265,31 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showLoadConfirm = false }) { Text("Отмена") }
+            },
+        )
+    }
+
+    if (showClearKeyConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearKeyConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Удалить ключ API?") },
+            text = { Text("Ключ будет удалён с устройства. История чатов и персонажи останутся.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearKeyConfirm = false
+                        onClearKey()
+                        keyStatus = KeyStatus.IDLE
+                        keyMessage = null
+                        Toast.makeText(context, "Ключ API удалён", Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Text("Удалить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearKeyConfirm = false }) { Text("Отмена") }
             },
         )
     }
@@ -453,6 +480,19 @@ fun SettingsScreen(
                 }
             }
 
+            if (hasApiKey) {
+                OutlinedButton(
+                    onClick = { showClearKeyConfirm = true },
+                    enabled = keyStatus != KeyStatus.CHECKING,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(50),
+                ) {
+                    Text("Удалить ключ")
+                }
+            }
+
             Text(
                 text = "Ключ передаётся только на сервер авторизации Гигачат. В коде приложения и в репозитории его нет.",
                 style = MaterialTheme.typography.bodySmall,
@@ -610,7 +650,9 @@ fun SettingsScreen(
                     Text(
                         text = "Вся история чатов, персонажи, память и Lorebook сохраняются в файл " +
                             "${HistoryBackup.backupFile().absolutePath}. " +
-                            "После переустановки загрузите её оттуда. Фото из сообщений и аватары-фото в файл не входят.",
+                            "После переустановки загрузите её оттуда. Фото не копируются в файл: " +
+                            "для сообщений сохраняется только ссылка на файл изображения на устройстве. " +
+                            "Аватары-фото в файл не входят. Файл не зашифрован — храните его в надёжном месте.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

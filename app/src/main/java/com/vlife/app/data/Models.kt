@@ -5,6 +5,19 @@ const val ROLE_ASSISTANT = "assistant"
 const val BUILT_IN_AUTHOR = "vLife"
 const val AI_BADGE = "vLife"
 
+/** Правильное склонение: «1 сообщение», «2 сообщения», «5 сообщений». */
+fun messagesCountText(count: Int): String {
+    val mod100 = count % 100
+    val mod10 = count % 10
+    val word = when {
+        mod100 in 11..14 -> "сообщений"
+        mod10 == 1 -> "сообщение"
+        mod10 in 2..4 -> "сообщения"
+        else -> "сообщений"
+    }
+    return "$count $word"
+}
+
 /** Сколько последних сообщений диалога уходит в запрос к Гигачат. */
 const val ACTIVE_HISTORY_MESSAGES = 20
 
@@ -78,6 +91,8 @@ data class ChatMessage(
     val imageFileId: String = "",
     /** Сообщение закреплено пользователем. */
     val pinned: Boolean = false,
+    /** Оценка ответа: 1 — нравится, -1 — не нравится, 0 — без оценки. */
+    val feedback: Int = 0,
 ) {
     val isUser: Boolean get() = role == ROLE_USER
 }

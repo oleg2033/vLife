@@ -1,5 +1,8 @@
 package com.vlife.app.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
@@ -64,8 +68,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -100,6 +104,8 @@ import com.vlife.app.data.Character
 import com.vlife.app.data.ChatError
 import com.vlife.app.data.ChatImageStore
 import com.vlife.app.data.ChatMessage
+import com.vlife.app.data.messagesCountText
+import com.vlife.app.ui.VLifePalette
 import com.vlife.app.ui.components.CharacterAvatar
 import com.vlife.app.ui.components.ChatsDrawerContent
 import com.vlife.app.ui.components.ModelPickerDialog
@@ -138,6 +144,7 @@ fun ChatScreen(
     onRewindToMessage: (Long) -> Unit,
     onNewChatFromMessage: (Long) -> Unit,
     onPinMessage: (Long, Boolean) -> Unit,
+    onMessageFeedback: (Long, Int) -> Unit,
 ) {
     var draft by rememberSaveable(character.id) { mutableStateOf("") }
     var pendingImage by rememberSaveable(character.id) { mutableStateOf<String?>(null) }
@@ -148,7 +155,6 @@ fun ChatScreen(
     val editingMessage = messages.firstOrNull { it.id == editingMessageId }
     var panelOpen by rememberSaveable(character.id) { mutableStateOf(false) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
-    val feedback = remember { mutableStateMapOf<Long, Int>() }
     val listState = rememberLazyListState()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -166,11 +172,43 @@ fun ChatScreen(
         }
     }
 
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val spoken = result.data
+            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()
+            .orEmpty()
+            .trim()
+        if (spoken.isNotEmpty()) {
+            draft = if (draft.isBlank()) spoken else draft.trimEnd() + " " + spoken
+        }
+    }
+    val startVoice = {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Скажите сообщение")
+        }
+        try {
+            voiceLauncher.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "Голосовой ввод не поддерживается на устройстве", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val extraItems = (if (isSending) 1 else 0) + (if (error != null) 1 else 0)
     val totalItems = messages.size + extraItems
 
+    // Прокручиваем вниз, только если пользователь и так внизу или только что написал сообщение.
+    val isNearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            info.totalItemsCount == 0 || (last != null && last.index >= info.totalItemsCount - 2)
+        }
+    }
+
     LaunchedEffect(messages.size, isSending, error?.message) {
-        if (totalItems > 0) {
+        if (totalItems > 0 && (isNearBottom || messages.lastOrNull()?.isUser == true)) {
             listState.animateScrollToItem(totalItems - 1)
         }
     }
@@ -297,10 +335,11 @@ fun ChatScreen(
                                         message = message,
                                         character = character,
                                         showActions = message.id == lastAssistantId && !isSending && message.id == messages.lastOrNull()?.id,
-                                        feedback = feedback[message.id],
+                                        feedback = message.feedback,
                                         onMenu = { menuMessageId = message.id },
                                         onFeedback = { value ->
-                                            feedback[message.id] = if (feedback[message.id] == value) 0 else value
+                                            val next = if (message.feedback == value) 0 else value
+                                            onMessageFeedback(message.id, next)
                                         },
                                         onRegenerate = onRegenerate,
                                     )
@@ -340,7 +379,7 @@ fun ChatScreen(
                     },
                     isSending = isSending,
                     onSend = sendDraft,
-                    onVoice = { Toast.makeText(context, "Голосовые сообщения пока недоступны", Toast.LENGTH_SHORT).show() },
+                    onVoice = startVoice,
                     modifier = Modifier.navigationBarsPadding(),
                 )
             }
@@ -528,7 +567,7 @@ private fun UserMessage(message: ChatMessage, onMenu: () -> Unit) {
             }
         }
         Surface(
-            color = Color(0xFF2B2B31),
+            color = VLifePalette.BubbleUser,
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
             modifier = Modifier
@@ -635,8 +674,9 @@ private fun CharacterMessage(
                 )
             }
         }
+        val rendered = remember(message.content) { italicNarration(message.content) }
         Surface(
-            color = Color(0xFF1A1A1E),
+            color = VLifePalette.BubbleAi,
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
@@ -644,7 +684,7 @@ private fun CharacterMessage(
                 .combinedClickable(onClick = {}, onLongClick = onMenu),
         ) {
             Text(
-                text = italicNarration(message.content),
+                text = rendered,
                 style = MaterialTheme.typography.bodyMedium,
                 lineHeight = 22.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -770,7 +810,7 @@ private fun TypingIndicator(character: Character) {
             }
         }
         Surface(
-            color = Color(0xFF1A1A1E),
+            color = VLifePalette.BubbleAi,
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -861,7 +901,7 @@ private fun MessageContextMenu(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF1A1A1E),
+        containerColor = VLifePalette.BubbleAi,
         contentColor = MaterialTheme.colorScheme.onSurface,
         dragHandle = null,
     ) {
@@ -1052,18 +1092,24 @@ private fun ChatInputBar(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Поле растёт вместе с текстом (до 8 строк), размер шрифта всегда один и тот же.
             Surface(
                 shape = RoundedCornerShape(28.dp),
-                color = Color(0xFF1C1C20),
+                color = VLifePalette.InputField,
                 modifier = Modifier
                     .weight(1f)
-                    .height(54.dp),
+                    .heightIn(min = 54.dp, max = 220.dp),
             ) {
                 Row(
-                    modifier = Modifier.padding(start = 18.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.Bottom,
                 ) {
-                    Box(modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(bottom = 4.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
                         if (draft.isEmpty()) {
                             Text(
                                 text = "Сообщение…",
@@ -1075,10 +1121,11 @@ private fun ChatInputBar(
                             value = draft,
                             onValueChange = onDraftChange,
                             singleLine = false,
-                            maxLines = 4,
+                            maxLines = 8,
                             textStyle = TextStyle(
                                 color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 15.sp,
+                                fontSize = 16.sp,
+                                lineHeight = 22.sp,
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             modifier = Modifier.fillMaxWidth(),
@@ -1088,8 +1135,8 @@ private fun ChatInputBar(
                         onClick = onSend,
                         enabled = canSend,
                         shape = CircleShape,
-                        color = if (canSend) Color.White else Color(0xFF3A3A40),
-                        contentColor = if (canSend) Color.Black else Color(0xFF8A8A92),
+                        color = if (canSend) VLifePalette.SendEnabled else VLifePalette.SendDisabled,
+                        contentColor = if (canSend) VLifePalette.SendEnabledIcon else VLifePalette.SendDisabledIcon,
                         modifier = Modifier.size(42.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -1143,7 +1190,7 @@ private fun CircleActionButton(
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = Color(0xFF1C1C20),
+        color = VLifePalette.InputField,
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.size(46.dp),
     ) {
@@ -1202,18 +1249,18 @@ private fun CharacterPanel(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "${character.messageCount} сообщений в чате",
+                        text = "${messagesCountText(character.messageCount)} в чате",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            }
-
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                PanelIconButton(Icons.Default.ThumbUp, "Нравится") {}
-                Spacer(Modifier.width(6.dp))
-                PanelIconButton(Icons.Default.MoreVert, "Ещё") { onClose() }
+                IconButton(onClick = onClose) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Закрыть",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             if (character.slogan.isNotBlank()) {
@@ -1272,25 +1319,6 @@ private fun CharacterPanel(
 }
 
 private fun modelLabel(selectedModel: String?): String = selectedModel ?: "Авто"
-
-@Composable
-private fun PanelIconButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    description: String,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.size(40.dp),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = description, modifier = Modifier.size(19.dp))
-        }
-    }
-}
 
 @Composable
 private fun PanelRow(

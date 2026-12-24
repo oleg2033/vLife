@@ -33,6 +33,17 @@ private val VLifeDarkColors = darkColorScheme(
     surfaceContainerHighest = Color(0xFF242429),
 )
 
+/** Цвета чата, которых нет в стандартной схеме Material. */
+object VLifePalette {
+    val BubbleUser = Color(0xFF2B2B31)
+    val BubbleAi = Color(0xFF1A1A1E)
+    val InputField = Color(0xFF1C1C20)
+    val SendEnabled = Color(0xFFFFFFFF)
+    val SendEnabledIcon = Color(0xFF000000)
+    val SendDisabled = Color(0xFF3A3A40)
+    val SendDisabledIcon = Color(0xFF8A8A92)
+}
+
 @Composable
 fun VLifeTheme(content: @Composable () -> Unit) {
     MaterialTheme(
