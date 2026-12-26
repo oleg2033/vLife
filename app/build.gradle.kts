@@ -6,6 +6,7 @@ plugins {
 
 // Номер сборки растёт на каждом запуске GitHub Actions.
 val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+val buildAttempt = System.getenv("GITHUB_RUN_ATTEMPT")?.toIntOrNull() ?: 1
 
 android {
     namespace = "com.vlife.app"
@@ -16,12 +17,24 @@ android {
         applicationId = "com.vlife.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = buildNumber
-        versionName = "1.0.$buildNumber"
+        // Попытка перезапуска тоже повышает versionCode, чтобы APK ставился поверх.
+        versionCode = buildNumber * 100 + buildAttempt.coerceAtMost(99)
+        versionName = if (buildAttempt > 1) "1.0.$buildNumber.$buildAttempt" else "1.0.$buildNumber"
 
         ndk {
             // Приложение собирается только для 32-битных ARM-устройств.
             abiFilters += listOf("armeabi-v7a")
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            // Постоянный ключ подписи: все релизы подписаны одним ключом,
+            // поэтому новые сборки устанавливаются поверх старых без удаления.
+            storeFile = rootProject.file("keystore/vlife-release.p12")
+            storePassword = System.getenv("VLIFE_KEYSTORE_PASSWORD") ?: "vlife-release-2026"
+            keyAlias = System.getenv("VLIFE_KEY_ALIAS") ?: "vlife"
+            keyPassword = System.getenv("VLIFE_KEY_PASSWORD") ?: "vlife-release-2026"
         }
     }
 
@@ -31,9 +44,7 @@ android {
         }
         release {
             isMinifyEnabled = false
-            // Подпись отладочным ключом: релизный APK можно установить сразу,
-            // без отдельного ключа подписи в репозитории.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 

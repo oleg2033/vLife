@@ -59,4 +59,4 @@ jobs:
           gh release create "$TAG" vLife.apk \
             --target "$GITHUB_SHA" \
             --title "vLife — сборка ${{ github.run_number }}.${{ github.run_attempt }}" \
-            --notes "Релизная сборка vLife для armeabi-v7a (Android 8.0+). Скачайте vLife.apk и установите на устройство. Ключ API вводится в приложении: Настройки → Ключ API."
+            --notes "Релизная сборка vLife для armeabi-v7a (Android 8.0+). Скачайте vLife.apk и установите на устройство. Сборки подписаны постоянным ключом: обновления ставятся поверх старой версии без удаления. Ключ API вводится в приложении: Настройки → Ключ API."
