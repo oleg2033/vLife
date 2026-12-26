@@ -13,6 +13,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,6 +48,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -71,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.vlife.app.data.AiProvider
 import com.vlife.app.data.HistoryBackup
 import com.vlife.app.data.TokenUsage
 import com.vlife.app.ui.KeyCheckResult
@@ -79,12 +83,32 @@ import kotlin.math.roundToInt
 
 private const val GIGACHAT_CABINET_URL = "https://developers.sber.ru/docs/ru/gigachat/quickstart/ind-create-project"
 
+/** Шаблоны Base URL основных OpenAI-совместимых провайдеров. */
+private data class BaseUrlTemplate(val label: String, val url: String)
+
+private val BASE_URL_TEMPLATES = listOf(
+    BaseUrlTemplate("OpenAI", "https://api.openai.com/v1"),
+    BaseUrlTemplate("OpenRouter", "https://openrouter.ai/api/v1"),
+    BaseUrlTemplate("Mistral", "https://api.mistral.ai/v1"),
+    BaseUrlTemplate("DeepSeek", "https://api.deepseek.com/v1"),
+    BaseUrlTemplate("Groq", "https://api.groq.com/openai/v1"),
+    BaseUrlTemplate("Ollama (локально)", "http://localhost:11434/v1"),
+)
+
 /** Состояние проверки ключа API в поле настроек. */
 private enum class KeyStatus { IDLE, CHECKING, VALID, INVALID, NO_CONNECTION }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     hasApiKey: Boolean,
+    provider: AiProvider,
+    hasAltApiKey: Boolean,
+    altBaseUrl: String,
+    altModel: String,
+    altModels: List<String>,
+    altModelsLoading: Boolean,
+    altModelsError: String?,
     selectedModel: String?,
     availableModels: List<String>,
     modelsLoading: Boolean,
@@ -94,6 +118,12 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onSaveKey: (String, (KeyCheckResult) -> Unit) -> Unit,
     onClearKey: () -> Unit,
+    onToggleAlternative: (Boolean) -> Unit,
+    onSaveAltKey: (String, (KeyCheckResult) -> Unit) -> Unit,
+    onClearAltKey: () -> Unit,
+    onSaveAltBaseUrl: (String) -> Unit,
+    onSaveAltModel: (String) -> Unit,
+    onRefreshAltModels: () -> Unit,
     onSelectModel: (String?) -> Unit,
     onRefreshModels: () -> Unit,
     onMaxTokensChange: (Int) -> Unit,
@@ -105,6 +135,14 @@ fun SettingsScreen(
     var keyStatus by rememberSaveable { mutableStateOf(KeyStatus.IDLE) }
     var keyMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
+    var altKey by rememberSaveable { mutableStateOf("") }
+    var altVisible by rememberSaveable { mutableStateOf(false) }
+    var altKeyStatus by rememberSaveable { mutableStateOf(KeyStatus.IDLE) }
+    var altKeyMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var altBaseUrlDraft by remember(altBaseUrl) { mutableStateOf(altBaseUrl) }
+    var altModelDraft by remember(altModel) { mutableStateOf(altModel) }
+    var showAltModelPicker by rememberSaveable { mutableStateOf(false) }
+    var showClearAltKeyConfirm by remember { mutableStateOf(false) }
     var maxTokensDraft by remember(maxTokens) { mutableFloatStateOf(maxTokens.toFloat()) }
     var historyBusy by remember { mutableStateOf(false) }
     var showLoadConfirm by remember { mutableStateOf(false) }
@@ -242,6 +280,32 @@ fun SettingsScreen(
         }
     }
 
+    val submitAltKey: () -> Unit = {
+        if (altKeyStatus != KeyStatus.CHECKING) {
+            focusManager.clearFocus()
+            altKeyStatus = KeyStatus.CHECKING
+            altKeyMessage = null
+            onSaveAltKey(altKey) { result ->
+                when (result) {
+                    is KeyCheckResult.Valid -> {
+                        altKey = ""
+                        altVisible = false
+                        altKeyStatus = KeyStatus.VALID
+                        altKeyMessage = null
+                    }
+                    is KeyCheckResult.Invalid -> {
+                        altKeyStatus = KeyStatus.INVALID
+                        altKeyMessage = result.message
+                    }
+                    is KeyCheckResult.NetworkError -> {
+                        altKeyStatus = KeyStatus.NO_CONNECTION
+                        altKeyMessage = result.message
+                    }
+                }
+            }
+        }
+    }
+
     if (showLoadConfirm) {
         AlertDialog(
             onDismissRequest = { showLoadConfirm = false },
@@ -306,6 +370,50 @@ fun SettingsScreen(
             },
             onRefresh = onRefreshModels,
             onDismiss = { showModelPicker = false },
+        )
+    }
+
+    if (showAltModelPicker) {
+        ModelPickerDialog(
+            availableModels = altModels,
+            selectedModel = altModel,
+            loading = altModelsLoading,
+            error = altModelsError,
+            allowAuto = false,
+            onSelect = { model ->
+                if (model != null) {
+                    altModelDraft = model
+                    onSaveAltModel(model)
+                }
+                showAltModelPicker = false
+            },
+            onRefresh = onRefreshAltModels,
+            onDismiss = { showAltModelPicker = false },
+        )
+    }
+
+    if (showClearAltKeyConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearAltKeyConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Удалить ключ альтернативного провайдера?") },
+            text = { Text("Ключ будет удалён с устройства. Адрес и модель останутся.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearAltKeyConfirm = false
+                        onClearAltKey()
+                        altKeyStatus = KeyStatus.IDLE
+                        altKeyMessage = null
+                        Toast.makeText(context, "Ключ альтернативного провайдера удалён", Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Text("Удалить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAltKeyConfirm = false }) { Text("Отмена") }
+            },
         )
     }
 
@@ -499,6 +607,264 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Альтернативная модель (API)",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Использовать альтернативную модель",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = if (provider == AiProvider.ALTERNATIVE) {
+                                    "Сейчас все чаты отвечают через альтернативный API"
+                                } else {
+                                    "Сейчас все чаты отвечают через GigaChat"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (provider == AiProvider.ALTERNATIVE) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(
+                            checked = provider == AiProvider.ALTERNATIVE,
+                            onCheckedChange = { checked ->
+                                onToggleAlternative(checked)
+                                if (checked && altBaseUrl.isNotBlank() && altModels.isEmpty()) {
+                                    onRefreshAltModels()
+                                }
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "OpenAI-совместимый сервер: OpenAI, OpenRouter, Mistral, DeepSeek, Groq, Ollama и другие. " +
+                            "Переключатель действует на все чаты; выбрать провайдера можно только здесь, в настройках. " +
+                            "Ниже заполните Base URL, ключ и модель — вручную или по шаблону.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = altBaseUrlDraft,
+                onValueChange = {
+                    altBaseUrlDraft = it
+                    onSaveAltBaseUrl(it)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Base URL") },
+                placeholder = { Text("https://api.openai.com/v1") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Next,
+                ),
+                supportingText = {
+                    Text("Приложение обращается к <Base URL>/chat/completions и <Base URL>/models.")
+                },
+                shape = RoundedCornerShape(16.dp),
+            )
+
+            Text(
+                text = "Шаблоны Base URL — нажмите, чтобы подставить адрес:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BASE_URL_TEMPLATES.forEach { template ->
+                    TextButton(
+                        onClick = {
+                            altBaseUrlDraft = template.url
+                            onSaveAltBaseUrl(template.url)
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(template.label)
+                    }
+                }
+            }
+            Text(
+                text = "Локальный сервер Ollama на телефоне: впишите адрес компьютера в сети, например http://192.168.1.10:11434/v1.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .background(
+                            color = if (hasAltApiKey) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
+                            shape = CircleShape,
+                        )
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (hasAltApiKey) {
+                        "Ключ альтернативного провайдера сохранён на устройстве"
+                    } else {
+                        "Ключ альтернативного провайдера пока не сохранён"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (hasAltApiKey) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            OutlinedTextField(
+                value = altKey,
+                onValueChange = {
+                    altKey = it
+                    if (altKeyStatus != KeyStatus.IDLE) {
+                        altKeyStatus = KeyStatus.IDLE
+                        altKeyMessage = null
+                    }
+                },
+                enabled = altKeyStatus != KeyStatus.CHECKING,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Ключ API провайдера") },
+                placeholder = {
+                    Text(
+                        if (hasAltApiKey) {
+                            "Ключ сохранён. Введите новый, чтобы заменить"
+                        } else {
+                            "Вставьте ключ API (для Ollama можно оставить пустым)"
+                        }
+                    )
+                },
+                singleLine = true,
+                isError = altKeyStatus == KeyStatus.INVALID || altKeyStatus == KeyStatus.NO_CONNECTION,
+                visualTransformation = if (altVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { submitAltKey() }),
+                trailingIcon = {
+                    TextButton(onClick = { altVisible = !altVisible }) {
+                        Text(if (altVisible) "Скрыть" else "Показать")
+                    }
+                },
+                supportingText = {
+                    val status = altKeyStatus
+                    val text = when (status) {
+                        KeyStatus.CHECKING -> "Проверяем…"
+                        KeyStatus.VALID -> "Проверка прошла, ключ и адрес сохранены."
+                        KeyStatus.INVALID, KeyStatus.NO_CONNECTION -> altKeyMessage ?: "Ключ не подошёл."
+                        KeyStatus.IDLE -> altKeyMessage ?: when {
+                            hasAltApiKey -> "Хранится в зашифрованном виде. Введите новый ключ, только чтобы заменить старый."
+                            else -> "Ключ проверяется запросом <Base URL>/models до сохранения и хранится в зашифрованном виде."
+                        }
+                    }
+                    val color = when (status) {
+                        KeyStatus.VALID -> MaterialTheme.colorScheme.secondary
+                        KeyStatus.INVALID, KeyStatus.NO_CONNECTION -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Text(text = text, color = color)
+                },
+                shape = RoundedCornerShape(16.dp),
+            )
+
+            Button(
+                onClick = { submitAltKey() },
+                enabled = altKeyStatus != KeyStatus.CHECKING,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(50),
+            ) {
+                if (altKeyStatus == KeyStatus.CHECKING) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = LocalContentColor.current,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Проверяем…",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                } else {
+                    Text(
+                        text = "Проверить и сохранить",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            if (hasAltApiKey) {
+                OutlinedButton(
+                    onClick = { showClearAltKeyConfirm = true },
+                    enabled = altKeyStatus != KeyStatus.CHECKING,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(50),
+                ) {
+                    Text("Удалить ключ провайдера")
+                }
+            }
+
+            Text(
+                text = "Модель альтернативного провайдера",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+            OutlinedTextField(
+                value = altModelDraft,
+                onValueChange = {
+                    altModelDraft = it
+                    onSaveAltModel(it)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Модель") },
+                placeholder = { Text("Например: gpt-4o-mini, mistral-small-latest, llama3.1") },
+                singleLine = true,
+                supportingText = {
+                    Text("Введите имя модели вручную или загрузите список с сервера.")
+                },
+                shape = RoundedCornerShape(16.dp),
+            )
+            OutlinedButton(
+                onClick = {
+                    onRefreshAltModels()
+                    showAltModelPicker = true
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(50),
+            ) {
+                Text("Загрузить список моделей")
+            }
 
             Spacer(Modifier.height(4.dp))
             Text(

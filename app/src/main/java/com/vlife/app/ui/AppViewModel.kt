@@ -5,6 +5,7 @@ import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.vlife.app.data.ACTIVE_HISTORY_MESSAGES
+import com.vlife.app.data.AiProvider
 import com.vlife.app.data.AppDatabase
 import com.vlife.app.data.AvatarStore
 import com.vlife.app.data.BUILT_IN_AUTHOR
@@ -22,8 +23,12 @@ import com.vlife.app.data.RandomCharacterGenerator
 import com.vlife.app.data.SecureKeyStore
 import com.vlife.app.data.TokenUsage
 import com.vlife.app.data.systemInstruction
+import com.vlife.app.network.AiClient
 import com.vlife.app.network.AiException
 import com.vlife.app.network.GigaChatClient
+import com.vlife.app.network.GigaChatException
+import com.vlife.app.network.OpenAiCompatibleClient
+import com.vlife.app.network.drawCommandMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +55,14 @@ data class AppUiState(
     val sendingIds: Set<Long> = emptySet(),
     val errors: Map<Long, ChatError> = emptyMap(),
     val hasApiKey: Boolean = false,
+    /** Активный провайдер ответов; переключается только в настройках. */
+    val provider: AiProvider = AiProvider.GIGACHAT,
+    val hasAltApiKey: Boolean = false,
+    val altBaseUrl: String = "",
+    val altModel: String = "",
+    val altModels: List<String> = emptyList(),
+    val altModelsLoading: Boolean = false,
+    val altModelsError: String? = null,
     val loaded: Boolean = false,
     val availableModels: List<String> = emptyList(),
     val selectedModel: String? = null,
@@ -76,6 +89,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AppDatabase(application)
     private val keyStore = SecureKeyStore(application)
     private val gigaChatClient = GigaChatClient(application)
+    private val openAiClient = OpenAiCompatibleClient()
     private val prefs = application.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(AppUiState())
@@ -86,25 +100,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            val (characters, hasKey) = withContext(Dispatchers.IO) {
+            val (characters, hasKey, hasAltKey) = withContext(Dispatchers.IO) {
                 // Чистим файлы изображений, оставшиеся без сообщений после прошлых запусков.
                 ChatImageStore.deleteOrphans(application, db.getAllImagePaths())
-                db.getCharacters() to keyStore.hasApiKey()
+                Triple(db.getCharacters(), keyStore.hasApiKey(), keyStore.hasAltApiKey())
             }
             val savedModel = prefs.getString(KEY_SELECTED_MODEL, null)
             val savedMaxTokens = prefs.getInt(KEY_MAX_TOKENS, GigaChatClient.DEFAULT_MAX_TOKENS)
                 .coerceIn(GigaChatClient.MIN_MAX_TOKENS, GigaChatClient.MAX_MAX_TOKENS)
+            val provider = AiProvider.fromId(prefs.getString(KEY_PROVIDER, null))
+            val altBaseUrl = prefs.getString(KEY_ALT_BASE_URL, "").orEmpty()
             _uiState.update {
                 it.copy(
                     characters = characters,
                     hasApiKey = hasKey,
+                    provider = provider,
+                    hasAltApiKey = hasAltKey,
+                    altBaseUrl = altBaseUrl,
+                    altModel = prefs.getString(KEY_ALT_MODEL, "").orEmpty(),
                     selectedModel = savedModel,
                     maxTokens = savedMaxTokens,
                     lastUsage = readLastUsage(),
                     loaded = true,
                 )
             }
-            if (hasKey) refreshModels()
+            if (provider == AiProvider.ALTERNATIVE) {
+                if (altBaseUrl.isNotBlank()) refreshAltModels()
+            } else if (hasKey) {
+                refreshModels()
+            }
         }
     }
 
@@ -691,6 +715,176 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Проверяет и сохраняет ключ альтернативного провайдера.
+     * Ключ может быть пустым для локального сервера вроде Ollama.
+     */
+    fun verifyAndSaveAltApiKey(rawKey: String, onFinished: (KeyCheckResult) -> Unit) {
+        val normalized = rawKey.trim()
+        val baseUrl = _uiState.value.altBaseUrl.trim()
+        viewModelScope.launch {
+            if (normalized.isNotEmpty()) {
+                val formatError = validateAltKeyFormat(normalized)
+                if (formatError != null) {
+                    onFinished(KeyCheckResult.Invalid("Ключ не подошёл. $formatError"))
+                    return@launch
+                }
+            }
+            val baseError = when {
+                baseUrl.isBlank() -> "Сначала укажите Base URL альтернативного провайдера."
+                !baseUrl.startsWith("http://", ignoreCase = true) &&
+                    !baseUrl.startsWith("https://", ignoreCase = true) ->
+                    "Неверный Base URL. Адрес должен начинаться с http:// или https://."
+                else -> null
+            }
+            if (baseError != null) {
+                onFinished(KeyCheckResult.Invalid("Ключ не подошёл. $baseError"))
+                return@launch
+            }
+            val models = try {
+                withContext(Dispatchers.IO) { openAiClient.verifyKey(normalized, baseUrl) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AiException) {
+                val result = if (e.isNetwork) {
+                    KeyCheckResult.NetworkError("Нет связи. Проверьте интернет и Base URL в настройках.")
+                } else {
+                    KeyCheckResult.Invalid("Ключ не подошёл. ${e.message ?: "Проверьте ключ и Base URL в настройках."}")
+                }
+                onFinished(result)
+                return@launch
+            } catch (_: Exception) {
+                onFinished(KeyCheckResult.NetworkError("Нет связи. Проверьте интернет и Base URL в настройках."))
+                return@launch
+            }
+            val saved = try {
+                withContext(Dispatchers.IO) { keyStore.saveAltApiKey(normalized) }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!saved) {
+                onFinished(KeyCheckResult.Invalid("Ключ верный, но сохранить его не удалось. Повторите попытку."))
+                return@launch
+            }
+            _uiState.update { state ->
+                state.copy(
+                    hasAltApiKey = normalized.isNotEmpty(),
+                    altModels = if (models.isNotEmpty()) models else state.altModels,
+                    altModelsError = null,
+                )
+            }
+            onFinished(KeyCheckResult.Valid)
+        }
+    }
+
+    /** Удаляет ключ альтернативного провайдера с устройства. */
+    fun clearAltApiKey() {
+        viewModelScope.launch {
+            val cleared = try {
+                withContext(Dispatchers.IO) { keyStore.clearAltApiKey() }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (cleared) {
+                _uiState.update { it.copy(hasAltApiKey = false, altModels = emptyList(), altModelsError = null) }
+            }
+        }
+    }
+
+    /** Локальная проверка формата ключа альтернативного провайдера. */
+    private fun validateAltKeyFormat(key: String): String? {
+        if (key.length < 8) return "Ключ слишком короткий. Скопируйте ключ целиком."
+        if (key.any { it.code !in 33..126 }) {
+            return "Ключ содержит недопустимые символы. Скопируйте его ещё раз."
+        }
+        return null
+    }
+
+    /** Сохраняет Base URL альтернативного провайдера. */
+    fun saveAltBaseUrl(value: String) {
+        val normalized = value.trim()
+        prefs.edit().putString(KEY_ALT_BASE_URL, normalized).apply()
+        _uiState.update { state ->
+            val changed = state.altBaseUrl != normalized
+            state.copy(
+                altBaseUrl = normalized,
+                altModels = if (changed) emptyList() else state.altModels,
+                altModelsError = if (changed) null else state.altModelsError,
+            )
+        }
+    }
+
+    /** Сохраняет введённое имя модели альтернативного провайдера. */
+    fun saveAltModel(value: String) {
+        val normalized = value.trim()
+        prefs.edit().putString(KEY_ALT_MODEL, normalized).apply()
+        _uiState.update { it.copy(altModel = normalized) }
+    }
+
+    /** Строго переключает провайдера для всех чатов (только из настроек). */
+    fun selectProvider(provider: AiProvider) {
+        prefs.edit().putString(KEY_PROVIDER, provider.id).apply()
+        _uiState.update { it.copy(provider = provider) }
+        val state = _uiState.value
+        if (provider == AiProvider.GIGACHAT && state.hasApiKey && state.availableModels.isEmpty()) {
+            refreshModels()
+        }
+        if (provider == AiProvider.ALTERNATIVE && state.altBaseUrl.isNotBlank() && state.altModels.isEmpty()) {
+            refreshAltModels()
+        }
+    }
+
+    /** Загружает список моделей альтернативного провайдера из <Base URL>/models. */
+    fun refreshAltModels() {
+        if (_uiState.value.altModelsLoading) return
+        viewModelScope.launch {
+            val baseUrl = _uiState.value.altBaseUrl.trim()
+            if (baseUrl.isBlank()) {
+                _uiState.update {
+                    it.copy(
+                        altModelsLoading = false,
+                        altModelsError = "Сначала укажите Base URL альтернативного провайдера.",
+                    )
+                }
+                return@launch
+            }
+            val apiKey = withContext(Dispatchers.IO) { keyStore.getAltApiKey() }
+            _uiState.update { it.copy(altModelsLoading = true, altModelsError = null) }
+            try {
+                val models = openAiClient.fetchModels(apiKey, baseUrl)
+                _uiState.update {
+                    it.copy(
+                        altModels = models,
+                        altModelsLoading = false,
+                        altModelsError = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AiException) {
+                _uiState.update {
+                    it.copy(
+                        altModelsLoading = false,
+                        altModelsError = e.message ?: "Не удалось загрузить список моделей.",
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update {
+                    it.copy(
+                        altModelsLoading = false,
+                        altModelsError = "Не удалось загрузить список моделей. Повторите попытку.",
+                    )
+                }
+            }
+        }
+    }
+
     /** Локальная проверка формата ключа Гигачат: строка Base64 без пробелов. */
     private fun validateGigaChatKeyFormat(key: String): String? {
         if (key.isEmpty()) return "Введите ключ API."
@@ -797,11 +991,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val from = if (oldCount > character.memoryCovered) character.memoryCovered else 0
                     val chunk = messages.subList(from, oldCount)
-                    val summary = gigaChatClient.summarizeMemory(
+                    val summary = clientFor(config.provider).summarizeMemory(
                         apiKey = config.apiKey,
                         existingMemory = character.memory,
                         messages = chunk,
                         model = config.model,
+                        baseUrl = config.baseUrl,
                     )
                     db.updateMemory(characterId, summary.trim(), covered = oldCount)
                     true
@@ -978,42 +1173,91 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            // Изображения из активной истории загружаются в хранилище Гигачат один раз.
-            val history = withContext(Dispatchers.IO) {
-                val recentStart = (loadedHistory.size - ACTIVE_HISTORY_MESSAGES).coerceAtLeast(0)
-                loadedHistory.mapIndexed { index, message ->
-                    if (index >= recentStart && message.imagePath.isNotBlank() && message.imageFileId.isBlank()) {
-                        val fileId = gigaChatClient.uploadImage(config.apiKey, message.imagePath)
-                        db.updateMessageImageFileId(message.id, fileId)
-                        message.copy(imageFileId = fileId)
-                    } else {
-                        message
+            // Рисование по команде ((OOC: Make photo)) или ((OOC: Make pic)).
+            val drawMode = drawCommandMode(loadedHistory.lastOrNull { it.isUser }?.content.orEmpty())
+            val reply: String
+            val replyImagePath: String
+            if (drawMode != null) {
+                _uiState.update { state ->
+                    state.copy(streamingCharacterId = characterId, streamingText = "Рисую…")
+                }
+                val drawn = withContext(Dispatchers.IO) {
+                    val gigaKey = keyStore.getApiKey().trim()
+                    if (gigaKey.isEmpty()) {
+                        throw GigaChatException(
+                            "Рисование работает через GigaChat. Откройте настройки и сохраните ключ API Гигачат.",
+                            needsApiKey = true,
+                        )
+                    }
+                    val isPhoto = drawMode == "photo"
+                    val contextPrompt = character.systemInstruction(lorebook, loadedHistory)
+                    // Модель сама составляет задание для генератора изображений.
+                    val task = gigaChatClient.composeImagePrompt(
+                        apiKey = gigaKey,
+                        characterContext = contextPrompt,
+                        history = loadedHistory,
+                        isPhoto = isPhoto,
+                    )
+                    val generated = gigaChatClient.generateImage(
+                        apiKey = gigaKey,
+                        characterStylePrompt = contextPrompt,
+                        imageTask = task,
+                        isPhoto = isPhoto,
+                    )
+                    val path = ChatImageStore.saveBytes(getApplication(), generated.bytes)
+                        ?: throw GigaChatException("Не удалось сохранить изображение на устройстве. Повторите попытку.")
+                    val caption = generated.caption.ifBlank {
+                        if (isPhoto) "Вот, держи фото." else "Вот, держи рисунок."
+                    }
+                    Pair(caption, path)
+                }
+                reply = drawn.first
+                replyImagePath = drawn.second
+            } else {
+                // Изображения из активной истории загружаются в хранилище Гигачат один раз.
+                val history = if (config.provider == AiProvider.GIGACHAT) {
+                    withContext(Dispatchers.IO) { uploadHistoryImages(config.apiKey, loadedHistory) }
+                } else {
+                    loadedHistory
+                }
+                _uiState.update { state ->
+                    state.copy(streamingCharacterId = characterId, streamingText = "")
+                }
+                val streamed = StringBuilder()
+                val onChunk: (String) -> Unit = { chunk ->
+                    streamed.append(chunk)
+                    val text = streamed.toString()
+                    _uiState.update { state ->
+                        if (state.streamingCharacterId == characterId) state.copy(streamingText = text) else state
                     }
                 }
-            }
-
-            _uiState.update { state ->
-                state.copy(streamingCharacterId = characterId, streamingText = "")
-            }
-            val streamed = StringBuilder()
-            val result = gigaChatClient.sendMessageStream(
-                apiKey = config.apiKey,
-                systemPrompt = character.systemInstruction(lorebook, history),
-                history = history,
-                model = config.model,
-                maxTokens = _uiState.value.maxTokens,
-            ) { chunk ->
-                streamed.append(chunk)
-                val text = streamed.toString()
-                _uiState.update { state ->
-                    if (state.streamingCharacterId == characterId) state.copy(streamingText = text) else state
+                val result = if (config.provider == AiProvider.ALTERNATIVE) {
+                    openAiClient.sendMessageStream(
+                        apiKey = config.apiKey,
+                        systemPrompt = character.systemInstruction(lorebook, history),
+                        history = history,
+                        model = config.model,
+                        maxTokens = _uiState.value.maxTokens,
+                        baseUrl = config.baseUrl,
+                        onChunk = onChunk,
+                    )
+                } else {
+                    gigaChatClient.sendMessageStream(
+                        apiKey = config.apiKey,
+                        systemPrompt = character.systemInstruction(lorebook, history),
+                        history = history,
+                        model = config.model,
+                        maxTokens = _uiState.value.maxTokens,
+                        onChunk = onChunk,
+                    )
                 }
+                recordUsage(result.usage)
+                reply = result.content
+                replyImagePath = ""
             }
-            recordUsage(result.usage)
-            val reply = result.content
 
             val updatedMessages = withContext(Dispatchers.IO) {
-                db.insertMessage(characterId, ROLE_ASSISTANT, reply)
+                db.insertMessage(characterId, ROLE_ASSISTANT, reply, imagePath = replyImagePath)
                 if (_uiState.value.activeCharacterId == characterId) db.getMessages(characterId) else null
             }
 
@@ -1059,6 +1303,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Загружает картинки из активной истории в хранилище Гигачат (один раз на файл). */
+    private suspend fun uploadHistoryImages(apiKey: String, loadedHistory: List<ChatMessage>): List<ChatMessage> {
+        val recentStart = (loadedHistory.size - ACTIVE_HISTORY_MESSAGES).coerceAtLeast(0)
+        return loadedHistory.mapIndexed { index, message ->
+            if (index >= recentStart && message.imagePath.isNotBlank() && message.imageFileId.isBlank()) {
+                val fileId = gigaChatClient.uploadImage(apiKey, message.imagePath)
+                db.updateMessageImageFileId(message.id, fileId)
+                message.copy(imageFileId = fileId)
+            } else {
+                message
+            }
+        }
+    }
+
     private fun recordUsage(usage: TokenUsage?) {
         if (usage == null) return
         prefs.edit()
@@ -1092,11 +1350,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val oldCount = messages.size - ACTIVE_HISTORY_MESSAGES
                 if (oldCount - current.memoryCovered < MEMORY_SUMMARY_STEP) return@withContext false
                 val chunk = messages.subList(current.memoryCovered, oldCount)
-                val summary = gigaChatClient.summarizeMemory(
+                val summary = clientFor(config.provider).summarizeMemory(
                     apiKey = config.apiKey,
                     existingMemory = current.memory,
                     messages = chunk,
                     model = config.model,
+                    baseUrl = config.baseUrl,
                 )
                 db.updateMemory(characterId, summary.trim(), covered = oldCount)
                 true
@@ -1109,30 +1368,62 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun clientFor(provider: AiProvider): AiClient =
+        if (provider == AiProvider.ALTERNATIVE) openAiClient else gigaChatClient
+
     private data class ApiConfig(
+        val provider: AiProvider,
         val apiKey: String,
         val model: String?,
+        val baseUrl: String? = null,
         val error: ChatError? = null,
     )
 
     /**
-     * Берёт ключ и модель Гигачат. Если ключ не сохранён,
+     * Берёт ключ, модель и адрес активного провайдера. Если данных не хватает,
      * возвращает понятную ошибку с кнопкой перехода в настройки.
      */
     private suspend fun resolveConfig(): ApiConfig {
         val state = _uiState.value
-        val key = withContext(Dispatchers.IO) { keyStore.getApiKey() }
-        return if (key.isBlank()) {
-            ApiConfig(
-                apiKey = "",
-                model = state.selectedModel,
-                error = ChatError(
-                    "Ключ API Гигачат не указан. Откройте настройки, сохраните ключ и нажмите «Повторить».",
-                    needsApiKey = true,
-                ),
-            )
-        } else {
-            ApiConfig(key, state.selectedModel)
+        return when (state.provider) {
+            AiProvider.GIGACHAT -> {
+                val key = withContext(Dispatchers.IO) { keyStore.getApiKey() }
+                if (key.isBlank()) {
+                    ApiConfig(
+                        provider = AiProvider.GIGACHAT,
+                        apiKey = "",
+                        model = state.selectedModel,
+                        error = ChatError(
+                            "Ключ API Гигачат не указан. Откройте настройки, сохраните ключ и нажмите «Повторить».",
+                            needsApiKey = true,
+                        ),
+                    )
+                } else {
+                    ApiConfig(AiProvider.GIGACHAT, key, state.selectedModel)
+                }
+            }
+            AiProvider.ALTERNATIVE -> {
+                val key = withContext(Dispatchers.IO) { keyStore.getAltApiKey() }
+                val baseUrl = state.altBaseUrl.trim()
+                val model = state.altModel.trim()
+                val error = when {
+                    baseUrl.isBlank() -> ChatError(
+                        "Не указан Base URL альтернативного провайдера. Откройте настройки и заполните поле «Base URL».",
+                        needsApiKey = true,
+                    )
+                    !baseUrl.startsWith("http://", ignoreCase = true) &&
+                        !baseUrl.startsWith("https://", ignoreCase = true) -> ChatError(
+                        "Неверный Base URL. Адрес должен начинаться с http:// или https://. Проверьте настройки.",
+                        needsApiKey = true,
+                    )
+                    model.isBlank() -> ChatError(
+                        "Не указана модель альтернативного провайдера. Откройте настройки и введите модель.",
+                        needsApiKey = true,
+                    )
+                    else -> null
+                }
+                ApiConfig(AiProvider.ALTERNATIVE, key, model, baseUrl, error)
+            }
         }
     }
 
@@ -1253,6 +1544,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private const val PREFS_NAME = "vlife_prefs"
         private const val KEY_SELECTED_MODEL = "selected_model"
+        private const val KEY_PROVIDER = "provider"
+        private const val KEY_ALT_BASE_URL = "alt_base_url"
+        private const val KEY_ALT_MODEL = "alt_model"
         private const val KEY_MAX_TOKENS = "max_tokens"
         private const val KEY_LAST_PROMPT_TOKENS = "last_prompt_tokens"
         private const val KEY_LAST_COMPLETION_TOKENS = "last_completion_tokens"

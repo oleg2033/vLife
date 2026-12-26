@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.vlife.app.data.AiProvider
 import com.vlife.app.ui.screens.CharacterEditScreen
 import com.vlife.app.ui.screens.CharacterListScreen
 import com.vlife.app.ui.screens.ChatScreen
@@ -134,6 +135,7 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     viewModel.loadMessages(character.id)
                 }
                 val isActive = state.activeCharacterId == character.id
+                val useAlternative = state.provider == AiProvider.ALTERNATIVE
                 ChatScreen(
                     character = character,
                     characters = state.characters,
@@ -150,10 +152,10 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     onSaveScene = { text -> viewModel.saveScene(character.id, text) },
                     onDraftChange = { text -> viewModel.updateDraft(character.id, text) },
                     onPendingImageChange = { path -> viewModel.setPendingImage(character.id, path) },
-                    selectedModel = state.selectedModel,
-                    availableModels = state.availableModels,
-                    modelsLoading = state.modelsLoading,
-                    modelsError = state.modelsError,
+                    selectedModel = if (useAlternative) state.altModel.takeIf { it.isNotBlank() } else state.selectedModel,
+                    availableModels = if (useAlternative) state.altModels else state.availableModels,
+                    modelsLoading = if (useAlternative) state.altModelsLoading else state.modelsLoading,
+                    modelsError = if (useAlternative) state.altModelsError else state.modelsError,
                     onSend = { text, imagePath -> viewModel.sendMessage(character.id, text, imagePath) },
                     onRetry = { viewModel.retry(character.id) },
                     onRegenerate = { viewModel.regenerate(character.id) },
@@ -167,8 +169,12 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                         }
                     },
                     onSelectCharacter = { selected -> openCharacter(selected.id) },
-                    onSelectModel = { model -> viewModel.selectModel(model) },
-                    onRefreshModels = { viewModel.refreshModels() },
+                    onSelectModel = { model ->
+                        if (useAlternative) viewModel.saveAltModel(model.orEmpty()) else viewModel.selectModel(model)
+                    },
+                    onRefreshModels = {
+                        if (useAlternative) viewModel.refreshAltModels() else viewModel.refreshModels()
+                    },
                     onOpenLorebook = {
                         viewModel.loadLorebook(character.id)
                         navigate(ROUTE_LOREBOOK)
@@ -325,6 +331,13 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
 
         ROUTE_SETTINGS -> SettingsScreen(
             hasApiKey = state.hasApiKey,
+            provider = state.provider,
+            hasAltApiKey = state.hasAltApiKey,
+            altBaseUrl = state.altBaseUrl,
+            altModel = state.altModel,
+            altModels = state.altModels,
+            altModelsLoading = state.altModelsLoading,
+            altModelsError = state.altModelsError,
             selectedModel = state.selectedModel,
             availableModels = state.availableModels,
             modelsLoading = state.modelsLoading,
@@ -336,6 +349,16 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                 viewModel.verifyAndSaveApiKey(key) { result -> onResult(result) }
             },
             onClearKey = { viewModel.clearApiKey() },
+            onToggleAlternative = { enabled ->
+                viewModel.selectProvider(if (enabled) AiProvider.ALTERNATIVE else AiProvider.GIGACHAT)
+            },
+            onSaveAltKey = { key, onResult ->
+                viewModel.verifyAndSaveAltApiKey(key) { result -> onResult(result) }
+            },
+            onClearAltKey = { viewModel.clearAltApiKey() },
+            onSaveAltBaseUrl = { url -> viewModel.saveAltBaseUrl(url) },
+            onSaveAltModel = { model -> viewModel.saveAltModel(model) },
+            onRefreshAltModels = { viewModel.refreshAltModels() },
             onSelectModel = { model -> viewModel.selectModel(model) },
             onRefreshModels = { viewModel.refreshModels() },
             onMaxTokensChange = { tokens -> viewModel.selectMaxTokens(tokens) },

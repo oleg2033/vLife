@@ -43,6 +43,17 @@ class GigaChatException(
     isNetwork: Boolean = false,
 ) : AiException(message, needsApiKey, isNetwork)
 
+/** Сгенерированное изображение (JPG) и подпись к нему. */
+class GeneratedImage(val bytes: ByteArray, val caption: String)
+
+/** Команда рисования в сообщении: ((OOC: Make photo)) или ((OOC: Make pic)). */
+fun drawCommandMode(text: String): String? {
+    val match = DRAW_COMMAND.find(text) ?: return null
+    return match.groupValues.getOrNull(1)?.lowercase()
+}
+
+private val DRAW_COMMAND = Regex("\\(\\(\\s*OOC\\s*:\\s*Make\\s+(photo|pic)\\s*\\)\\)", RegexOption.IGNORE_CASE)
+
 /**
  * Клиент официального GigaChat REST API.
  *
@@ -157,6 +168,174 @@ class GigaChatClient(context: Context) : AiClient {
             }
             return@withContext id
         }
+    }
+
+    /**
+     * Первый шаг рисования: «модель сама себе даёт задание» — составляет
+     * подробное описание сцены для генератора изображений.
+     */
+    suspend fun composeImagePrompt(
+        apiKey: String,
+        characterContext: String,
+        history: List<ChatMessage>,
+        isPhoto: Boolean,
+    ): String = withContext(Dispatchers.IO) {
+        val key = requireKey(apiKey)
+        val requestMessages = JSONArray()
+        requestMessages.put(
+            JSONObject()
+                .put("role", "system")
+                .put("content", imageTaskSystemPrompt(isPhoto)),
+        )
+        requestMessages.put(
+            JSONObject()
+                .put("role", "user")
+                .put("content", imageTaskUserPrompt(characterContext, history, isPhoto)),
+        )
+        complete(key, requestMessages, model = null, maxTokens = 400, logLabel = "draw-task").content.trim()
+    }
+
+    /**
+     * Рисует изображение встроенной функцией text2image (function_call: auto),
+     * скачивает готовый JPG из хранилища файлов и возвращает байты и подпись.
+     */
+    suspend fun generateImage(
+        apiKey: String,
+        characterStylePrompt: String,
+        imageTask: String,
+        isPhoto: Boolean,
+    ): GeneratedImage = withContext(Dispatchers.IO) {
+        val key = requireKey(apiKey)
+        var token = getAccessToken(key, forceRefresh = false)
+        var model = resolveImageModel(token)
+        val systemContent = (characterStylePrompt.trim() + "\n\n" + imageStyleInstruction(isPhoto)).trim()
+        val requestMessages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", systemContent))
+            .put(JSONObject().put("role", "user").put("content", imageRequestText(imageTask, isPhoto)))
+
+        var response = try {
+            executeImageGeneration(token, model, requestMessages)
+        } catch (e: IOException) {
+            throw mapNetworkError(e)
+        }
+        if (response.code == 401) {
+            response.close()
+            invalidateToken()
+            token = getAccessToken(key, forceRefresh = true)
+            model = resolveImageModel(token)
+            response = try {
+                executeImageGeneration(token, model, requestMessages)
+            } catch (e: IOException) {
+                throw mapNetworkError(e)
+            }
+        }
+        val content = response.use { result ->
+            if (!result.isSuccessful) {
+                throw GigaChatException(mapImageHttpError(result.code), needsApiKey = result.code == 401)
+            }
+            val body = result.body?.string().orEmpty()
+            try {
+                JSONObject(body).optJSONArray("choices")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?.opt("content") as? String
+            } catch (_: JSONException) {
+                null
+            } ?: throw unexpectedResponse()
+        }
+
+        val fileId = IMG_SRC_REGEX.find(content)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+            ?: throw GigaChatException("Гигачат не нарисовал изображение. Попробуйте ещё раз.")
+        val bytes = downloadGeneratedFile(key, fileId)
+        val caption = content
+            .replace(IMG_TAG_REGEX, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        GeneratedImage(bytes, caption)
+    }
+
+    private fun executeImageGeneration(token: String, model: String, messages: JSONArray): Response {
+        val payload = JSONObject()
+            .put("model", model)
+            .put("messages", messages)
+            .put("function_call", "auto")
+        val request = Request.Builder()
+            .url(CHAT_URL)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return httpClient.newCall(request).execute()
+    }
+
+    private fun downloadGeneratedFile(key: String, fileId: String): ByteArray {
+        var token = getAccessToken(key, forceRefresh = false)
+        var response = try {
+            executeFileContent(token, fileId, usePost = false)
+        } catch (e: IOException) {
+            throw mapNetworkError(e)
+        }
+        if (response.code == 405) {
+            response.close()
+            response = try {
+                executeFileContent(token, fileId, usePost = true)
+            } catch (e: IOException) {
+                throw mapNetworkError(e)
+            }
+        }
+        if (response.code == 401) {
+            response.close()
+            invalidateToken()
+            token = getAccessToken(key, forceRefresh = true)
+            response = try {
+                executeFileContent(token, fileId, usePost = false)
+            } catch (e: IOException) {
+                throw mapNetworkError(e)
+            }
+        }
+        return response.use { result ->
+            if (!result.isSuccessful) {
+                throw GigaChatException(mapFileHttpError(result.code), needsApiKey = result.code == 401)
+            }
+            val bytes = result.body?.bytes() ?: ByteArray(0)
+            if (bytes.isEmpty()) {
+                throw GigaChatException("Гигачат вернул пустое изображение. Попробуйте ещё раз.")
+            }
+            bytes
+        }
+    }
+
+    private fun executeFileContent(token: String, fileId: String, usePost: Boolean): Response {
+        val url = "$FILES_URL/$fileId/content"
+        val builder = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "image/jpeg, application/octet-stream")
+        if (usePost) {
+            builder.post(ByteArray(0).toRequestBody(null))
+        } else {
+            builder.get()
+        }
+        return httpClient.newCall(builder.build()).execute()
+    }
+
+    private fun resolveImageModel(token: String): String {
+        val request = Request.Builder()
+            .url(MODELS_URL)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        val fromApi = try {
+            httpClient.newCall(request).execute().use { result ->
+                if (!result.isSuccessful) return@use null
+                val ids = parseModelIds(result.body?.string().orEmpty())
+                IMAGE_MODEL_PREFERENCE.firstOrNull { it in ids }
+            }
+        } catch (_: IOException) {
+            null
+        }
+        return fromApi ?: DEFAULT_IMAGE_MODEL
     }
 
     private fun executeUpload(token: String, file: File): Response {
@@ -675,6 +854,16 @@ class GigaChatClient(context: Context) : AiClient {
         else -> "Не удалось загрузить изображение (код $code). Повторите попытку."
     }
 
+    private fun mapImageHttpError(code: Int): String = when (code) {
+        400 -> "Гигачат не смог нарисовать по этому заданию. Попробуйте ещё раз."
+        401 -> "Доступ к Гигачат не подтверждён. Проверьте ключ API в настройках."
+        403 -> "Доступ к рисованию запрещён. Проверьте, что ключ API активен и у тарифа есть доступ."
+        404 -> "Модель для рисования недоступна. Проверьте ключ API и тариф."
+        429 -> "Слишком много запросов к Гигачат. Подождите немного и повторите."
+        in 500..599 -> "Сервис Гигачат временно недоступен. Повторите попытку позже."
+        else -> "Гигачат не смог нарисовать изображение (код $code). Повторите попытку."
+    }
+
     private fun mapChatHttpError(code: Int): String = when (code) {
         400 -> "Гигачат отклонил запрос. Проверьте ключ API и попробуйте ещё раз. " +
             "Если вы отправили изображение, выберите модель GigaChat-2-Pro или GigaChat-2-Max."
@@ -826,6 +1015,73 @@ class GigaChatClient(context: Context) : AiClient {
         private const val MAX_IMAGE_BYTES = 15L * 1024L * 1024L
 
         private const val MAX_HISTORY_MESSAGES = 20
+        private const val DEFAULT_IMAGE_MODEL = "GigaChat-2-Max"
+        private val IMAGE_MODEL_PREFERENCE = listOf(
+            "GigaChat-2-Max",
+            "GigaChat-2-Pro",
+            "GigaChat-3-Ultra",
+            "GigaChat",
+        )
+        private val IMG_TAG_REGEX = Regex("<img[^>]*>")
+        private val IMG_SRC_REGEX = Regex("<img[^>]*src\\s*=\\s*\"([^\"]+)\"")
+
+        private fun imageTaskSystemPrompt(isPhoto: Boolean): String =
+            if (isPhoto) {
+                "Ты — режиссёр и фотограф. Составь подробное задание для генератора реалистичных фотографий " +
+                    "на русском языке: кто в кадре, внешность, одежда, поза, выражение лица, окружение, " +
+                    "детали, свет, время суток, ракурс. Учитывай описание персонажа, начальную сцену и ход диалога. " +
+                    "Верни только текст задания, без пояснений и без кавычек."
+            } else {
+                "Ты — художник. Составь подробное задание для генератора карандашных рисунков " +
+                    "на русском языке: кто в кадре, внешность, одежда, поза, окружение, детали, композиция. " +
+                    "Учитывай описание персонажа, начальную сцену и ход диалога. " +
+                    "Верни только текст задания, без пояснений и без кавычек."
+            }
+
+        private fun imageTaskUserPrompt(
+            characterContext: String,
+            history: List<ChatMessage>,
+            isPhoto: Boolean,
+        ): String {
+            val builder = StringBuilder()
+            builder.append("Контекст персонажа и сцены:\n").append(characterContext.trim().take(2500)).append("\n\n")
+            val recent = history.takeLast(8)
+            if (recent.isNotEmpty()) {
+                builder.append("Последние сообщения диалога:\n")
+                recent.forEach { message ->
+                    val speaker = if (message.isUser) "Пользователь" else "Персонаж"
+                    val body = message.content.trim().take(500)
+                    if (body.isNotEmpty()) builder.append(speaker).append(": ").append(body).append("\n")
+                }
+                builder.append("\n")
+            }
+            builder.append(
+                if (isPhoto) {
+                    "Персонаж хочет показать пользователю реалистичное фото. Опиши, что должно быть на фотографии."
+                } else {
+                    "Персонаж хочет показать пользователю карандашный рисунок. Опиши, что должно быть на рисунке."
+                },
+            )
+            return builder.toString()
+        }
+
+        private fun imageStyleInstruction(isPhoto: Boolean): String =
+            if (isPhoto) {
+                "Сейчас ты рисуешь реалистичное фото для пользователя. " +
+                    "После картинки коротко прокомментируй её в образе, одной-двумя фразами."
+            } else {
+                "Сейчас ты рисуешь карандашный рисунок для пользователя. " +
+                    "После картинки коротко прокомментируй его в образе, одной-двумя фразами."
+            }
+
+        private fun imageRequestText(imageTask: String, isPhoto: Boolean): String =
+            if (isPhoto) {
+                "Сгенерируй фотореалистичное изображение как настоящую фотографию: реалистичный свет, " +
+                    "детали, естественные пропорции, без текста и подписей. Сцена: $imageTask"
+            } else {
+                "Нарисуй простым карандашом на бумаге: чёрно-белый карандашный набросок со штриховкой, " +
+                    "без текста и подписей. Сцена: $imageTask"
+            }
         private const val TOKEN_REFRESH_MARGIN_MS = 60_000L
         private const val FALLBACK_TOKEN_LIFETIME_MS = 25 * 60_000L
 

@@ -63,6 +63,18 @@ object ChatImageStore {
         }
     }
 
+    /** Сохраняет готовое изображение (JPG), полученное от сервера, и возвращает путь к файлу. */
+    fun saveBytes(context: Context, bytes: ByteArray): String? {
+        if (bytes.isEmpty()) return null
+        return try {
+            val target = File(imagesDir(context), "gen_${UUID.randomUUID()}.jpg")
+            val saved = FileOutputStream(target).use { out -> out.write(bytes); true }
+            if (saved) target.absolutePath else { target.delete(); null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** Удаляет файл изображения, если он лежит в папке чата. */
     fun delete(path: String?) {
         if (path.isNullOrBlank()) return

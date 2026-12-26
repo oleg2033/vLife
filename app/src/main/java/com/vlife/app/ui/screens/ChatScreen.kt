@@ -75,7 +75,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -227,18 +226,14 @@ fun ChatScreen(
         (if (searchQuery.isBlank()) 1 else 0)
     val totalItems = displayedMessages.size + extraItems
 
-    // Прокручиваем вниз, только если пользователь и так внизу.
-    val isNearBottom by remember {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()
-            info.totalItemsCount == 0 || (last != null && last.index >= info.totalItemsCount - 2)
-        }
-    }
-
-    LaunchedEffect(displayedMessages.size, isSending, error?.message, streamingText.length) {
-        if (totalItems > 0 && isNearBottom) {
-            listState.animateScrollToItem(totalItems - 1)
+    // Автопрокрутка вниз: новые сообщения, печать ответа и ошибки всегда видны.
+    LaunchedEffect(displayedMessages.size, isSending, error?.message, streamingText.length, searchQuery.isBlank(), isLoading) {
+        if (totalItems > 0 && searchQuery.isBlank() && !isLoading) {
+            if (streamingText.isNotEmpty()) {
+                listState.scrollToItem(totalItems - 1)
+            } else {
+                listState.animateScrollToItem(totalItems - 1)
+            }
         }
     }
 
@@ -812,12 +807,32 @@ private fun CharacterMessage(
                 .fillMaxWidth()
                 .combinedClickable(onClick = {}, onLongClick = onMenu),
         ) {
-            Text(
-                text = rendered,
-                style = MaterialTheme.typography.bodyMedium,
-                lineHeight = 22.sp,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            )
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                if (message.imagePath.isNotBlank()) {
+                    val file = java.io.File(message.imagePath)
+                    if (file.exists()) {
+                        AsyncImage(
+                            model = file,
+                            contentDescription = "Изображение",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 360.dp)
+                                .clip(RoundedCornerShape(14.dp)),
+                        )
+                        if (message.content.isNotBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    }
+                }
+                if (message.content.isNotBlank()) {
+                    Text(
+                        text = rendered,
+                        style = MaterialTheme.typography.bodyMedium,
+                        lineHeight = 22.sp,
+                    )
+                }
+            }
         }
         if (showActions) {
             Row(

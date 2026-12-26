@@ -5,6 +5,17 @@ const val ROLE_ASSISTANT = "assistant"
 const val BUILT_IN_AUTHOR = "vLife"
 const val AI_BADGE = "vLife"
 
+/** Провайдер ответов: GigaChat или альтернативный OpenAI-совместимый API. */
+enum class AiProvider(val id: String, val title: String) {
+    GIGACHAT("gigachat", "GigaChat"),
+    ALTERNATIVE("alternative", "Альтернативный"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): AiProvider = entries.firstOrNull { it.id == id } ?: GIGACHAT
+    }
+}
+
 /** Правильное склонение: «1 сообщение», «2 сообщения», «5 сообщений». */
 fun messagesCountText(count: Int): String {
     val mod100 = count % 100

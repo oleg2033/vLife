@@ -36,6 +36,7 @@ fun ModelPickerDialog(
     onSelect: (String?) -> Unit,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
+    allowAuto: Boolean = true,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -55,18 +56,24 @@ fun ModelPickerDialog(
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
-                    text = "Модель, которой отвечает персонаж. «Авто» берёт GigaChat-2-Lite, если она доступна: она быстрее и дешевле. Другие модели включайте только при необходимости. Для изображений нужны GigaChat-2-Pro или GigaChat-2-Max: с ними приложение выберет их автоматически.",
+                    text = if (allowAuto) {
+                        "Модель, которой отвечает персонаж. «Авто» берёт GigaChat-2-Lite, если она доступна: она быстрее и дешевле. Другие модели включайте только при необходимости. Для изображений нужны GigaChat-2-Pro или GigaChat-2-Max: с ними приложение выберет их автоматически."
+                    } else {
+                        "Выберите модель из списка, который вернул сервер. Если нужной модели нет, впишите её имя вручную в поле «Модель»."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(10.dp))
 
-                ModelRow(
-                    title = "Авто",
-                    subtitle = "GigaChat-2-Lite, если доступна",
-                    selected = selectedModel == null,
-                    onClick = { onSelect(null) },
-                )
+                if (allowAuto) {
+                    ModelRow(
+                        title = "Авто",
+                        subtitle = "GigaChat-2-Lite, если доступна",
+                        selected = selectedModel == null,
+                        onClick = { onSelect(null) },
+                    )
+                }
 
                 availableModels.forEach { model ->
                     ModelRow(

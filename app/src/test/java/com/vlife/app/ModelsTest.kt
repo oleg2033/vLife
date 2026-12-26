@@ -9,6 +9,7 @@ import com.vlife.app.data.activeLorebookEntries
 import com.vlife.app.data.compactDescription
 import com.vlife.app.data.messagesCountText
 import com.vlife.app.data.systemInstruction
+import com.vlife.app.network.drawCommandMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -79,6 +80,32 @@ class ModelsTest {
         assertTrue(prompt.contains("Пользователь любит чай."))
         assertTrue(prompt.contains("Персонаж заваривает крепкий чай."))
         assertTrue(prompt.contains("Пиши на русском языке"))
+    }
+
+    @Test
+    fun drawCommandDetectsPhotoAndPic() {
+        assertEquals("photo", drawCommandMode("((OOC: Make photo))"))
+        assertEquals("pic", drawCommandMode("Смотри! ((ooc: make PIC))"))
+        assertEquals(null, drawCommandMode("Просто сообщение"))
+        assertEquals(null, drawCommandMode("((OOC: Make video))"))
+    }
+
+    @Test
+    fun systemInstructionIncludesScene() {
+        val character = Character(
+            id = 1,
+            name = "Тест",
+            slogan = "",
+            description = "Описание.",
+            greeting = "Привет!",
+            avatar = "✨",
+            author = "vLife",
+            isBuiltin = false,
+            scene = "Вечер, кофейня у вокзала.",
+        )
+        val prompt = character.systemInstruction()
+        assertTrue(prompt.contains("Начальная сцена"))
+        assertTrue(prompt.contains("Вечер, кофейня у вокзала."))
     }
 
     @Test

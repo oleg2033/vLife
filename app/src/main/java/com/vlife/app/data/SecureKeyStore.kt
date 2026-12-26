@@ -30,6 +30,24 @@ class SecureKeyStore(context: Context) {
         prefs.edit().remove(KEY_API).apply()
     }
 
+    fun getAltApiKey(): String = prefs.getString(KEY_ALT_API, "").orEmpty()
+
+    fun hasAltApiKey(): Boolean = getAltApiKey().isNotBlank()
+
+    /** Сохраняет ключ альтернативного провайдера; пустая строка удаляет ключ. */
+    fun saveAltApiKey(key: String) {
+        val value = key.trim()
+        if (value.isEmpty()) {
+            prefs.edit().remove(KEY_ALT_API).apply()
+        } else {
+            prefs.edit().putString(KEY_ALT_API, value).apply()
+        }
+    }
+
+    fun clearAltApiKey() {
+        prefs.edit().remove(KEY_ALT_API).apply()
+    }
+
     @Suppress("DEPRECATION")
     private fun createPrefs(): SharedPreferences {
         return try {
@@ -59,5 +77,6 @@ class SecureKeyStore(context: Context) {
     companion object {
         private const val FILE_NAME = "vlife_secure_prefs"
         private const val KEY_API = "gigachat_api_key"
+        private const val KEY_ALT_API = "alternative_api_key"
     }
 }
