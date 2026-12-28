@@ -77,6 +77,32 @@ object CharacterJson {
         )
     }
 
+    /**
+     * Сохраняет записи Lorebook в JSON. Формат совпадает с тем, что понимает [parseLorebook],
+     * поэтому файл можно загрузить обратно в vLife.
+     */
+    fun exportLorebook(entries: List<LorebookEntryDraft>): String {
+        val root = JSONObject()
+        root.put("format", "vlife-lorebook")
+        root.put("version", 1)
+        root.put("exportedAt", System.currentTimeMillis())
+        val array = JSONArray()
+        entries.forEach { entry ->
+            val obj = JSONObject()
+            obj.put("comment", entry.title)
+            obj.put("key", JSONArray(entry.keys))
+            obj.put("secondary_keys", JSONArray(entry.secondaryKeys))
+            obj.put("content", entry.content)
+            obj.put("constant", entry.constant)
+            obj.put("order", entry.order)
+            obj.put("scan_depth", entry.scanDepth)
+            obj.put("placement", entry.placement)
+            array.put(obj)
+        }
+        root.put("entries", array)
+        return root.toString(2)
+    }
+
     fun parseLorebook(raw: String): Result<List<LorebookEntryDraft>> = runCatching {
         val root = parseRoot(raw)
         val entries = when (root) {

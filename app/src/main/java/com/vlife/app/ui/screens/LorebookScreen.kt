@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -123,6 +124,35 @@ fun LorebookScreen(
         }
     }
 
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val ok = runCatching {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(CharacterJson.exportLorebook(entries.map { it.toDraft() }).toByteArray(Charsets.UTF_8))
+                    } ?: error("Нет доступа к файлу")
+                }
+            }.isSuccess
+            Toast.makeText(
+                context,
+                if (ok) "Lorebook сохранён в файл" else "Не удалось сохранить файл",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+    val startExport = {
+        if (entries.isEmpty()) {
+            Toast.makeText(context, "Нет записей для экспорта", Toast.LENGTH_SHORT).show()
+        } else {
+            val safeName = character.name.trim()
+                .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
+                .take(40)
+                .ifEmpty { "character" }
+            exportLauncher.launch("lorebook-$safeName.json")
+        }
+    }
+
     if (showEditor) {
         LorebookEntryDialog(
             initial = editorEntry,
@@ -202,6 +232,13 @@ fun LorebookScreen(
                 Icon(
                     Icons.Default.Add,
                     contentDescription = "Добавить запись",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            IconButton(onClick = startExport) {
+                Icon(
+                    Icons.Default.Share,
+                    contentDescription = "Экспорт в JSON",
                     tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
@@ -293,6 +330,25 @@ fun LorebookScreen(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text("Импорт JSON", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        Surface(
+                            onClick = startExport,
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Default.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Экспорт JSON", style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -456,6 +512,18 @@ private fun LorebookEntryCard(
         }
     }
 }
+
+/** Превращает запись из базы в черновик для экспорта. */
+private fun LorebookEntry.toDraft(): LorebookEntryDraft = LorebookEntryDraft(
+    title = title,
+    keys = keys,
+    content = content,
+    constant = constant,
+    secondaryKeys = secondaryKeys,
+    order = order,
+    scanDepth = scanDepth,
+    placement = placement,
+)
 
 /** Разбивает строку ключевых слов через запятую, точку с запятой или перенос строки. */
 private fun splitWords(raw: String): List<String> =
