@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -37,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,12 +55,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.vlife.app.R
 import com.vlife.app.data.Character
 import com.vlife.app.data.CharacterJson
+import com.vlife.app.data.DEFAULT_LOREBOOK_ORDER
+import com.vlife.app.data.DEFAULT_LOREBOOK_SCAN_DEPTH
 import com.vlife.app.data.LorebookEntry
 import com.vlife.app.data.LorebookEntryDraft
+import com.vlife.app.data.MAX_LOREBOOK_ORDER
+import com.vlife.app.data.MAX_LOREBOOK_SCAN_DEPTH
+import com.vlife.app.data.MIN_LOREBOOK_ORDER
+import com.vlife.app.data.PLACEMENT_SYSTEM
+import com.vlife.app.data.PLACEMENT_TAIL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,7 +78,7 @@ fun LorebookScreen(
     character: Character,
     entries: List<LorebookEntry>,
     onBack: () -> Unit,
-    onSaveEntry: (entryId: Long?, title: String, keys: List<String>, content: String, onResult: (Boolean) -> Unit) -> Unit,
+    onSaveEntry: (entryId: Long?, draft: LorebookEntryDraft, onResult: (Boolean) -> Unit) -> Unit,
     onDeleteEntry: (entryId: Long, onResult: (Boolean) -> Unit) -> Unit,
     onImportEntries: (drafts: List<LorebookEntryDraft>, onResult: (Int) -> Unit) -> Unit,
 ) {
@@ -117,8 +127,8 @@ fun LorebookScreen(
         LorebookEntryDialog(
             initial = editorEntry,
             onDismiss = { showEditor = false },
-            onSave = { title, keys, content, onResult ->
-                onSaveEntry(editorEntry?.id, title, keys, content) { ok ->
+            onSave = { draft, onResult ->
+                onSaveEntry(editorEntry?.id, draft) { ok ->
                     onResult(ok)
                     if (ok) showEditor = false
                 }
@@ -240,8 +250,8 @@ fun LorebookScreen(
             item(key = "lorebook_hint") {
                 Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
                     Text(
-                        text = "Записи подключаются к ответам персонажа, когда в переписке встречается их ключевое слово. " +
-                            "Запись без ключевых слов добавляется в каждый запрос.",
+                        text = "Запись подключается к ответу, когда в последних сообщениях встречается её ключевое слово. " +
+                            "Постоянная запись и запись без ключей добавляются всегда. Дополнительные ключи — все сразу.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -385,8 +395,20 @@ private fun LorebookEntryCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
                 )
+                val flags = buildList {
+                    if (entry.constant) add("постоянная")
+                    if (entry.placement == PLACEMENT_TAIL) add("в конце запроса")
+                    add("порядок ${entry.order}")
+                    add("глубина ${entry.scanDepth}")
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = flags.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
                 if (entry.keys.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(6.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -405,10 +427,18 @@ private fun LorebookEntryCard(
                             }
                         }
                     }
-                } else {
-                    Spacer(Modifier.height(8.dp))
+                } else if (!entry.constant) {
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         text = "Без ключевых слов — запись всегда в запросе",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (entry.secondaryKeys.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Доп. ключи (все сразу): ${entry.secondaryKeys.joinToString(" · ")}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -427,15 +457,33 @@ private fun LorebookEntryCard(
     }
 }
 
+/** Разбивает строку ключевых слов через запятую, точку с запятой или перенос строки. */
+private fun splitWords(raw: String): List<String> =
+    raw.split(',', '\n', ';')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinctBy { it.lowercase() }
+
 @Composable
 private fun LorebookEntryDialog(
     initial: LorebookEntry?,
     onDismiss: () -> Unit,
-    onSave: (title: String, keys: List<String>, content: String, onResult: (Boolean) -> Unit) -> Unit,
+    onSave: (LorebookEntryDraft, onResult: (Boolean) -> Unit) -> Unit,
 ) {
     var title by remember(initial?.id) { mutableStateOf(initial?.title.orEmpty()) }
     var keysText by remember(initial?.id) { mutableStateOf(initial?.keys?.joinToString(", ").orEmpty()) }
+    var secondaryKeysText by remember(initial?.id) { mutableStateOf(initial?.secondaryKeys?.joinToString(", ").orEmpty()) }
     var content by remember(initial?.id) { mutableStateOf(initial?.content.orEmpty()) }
+    var constant by remember(initial?.id) { mutableStateOf(initial?.constant ?: false) }
+    var tailPlacement by remember(initial?.id) {
+        mutableStateOf(initial?.placement == PLACEMENT_TAIL)
+    }
+    var orderText by remember(initial?.id) {
+        mutableStateOf((initial?.order ?: DEFAULT_LOREBOOK_ORDER).toString())
+    }
+    var depthText by remember(initial?.id) {
+        mutableStateOf((initial?.scanDepth ?: DEFAULT_LOREBOOK_SCAN_DEPTH).toString())
+    }
     var error by remember(initial?.id) { mutableStateOf<String?>(null) }
     var saving by remember(initial?.id) { mutableStateOf(false) }
 
@@ -470,7 +518,16 @@ private fun LorebookEntryDialog(
                     onValueChange = { keysText = it; error = null },
                     label = { Text("Ключевые слова") },
                     placeholder = { Text("опека, усыновление, документы") },
-                    supportingText = { Text("Через запятую. Если оставить пустыми, запись будет всегда в запросе.") },
+                    supportingText = { Text("Через запятую. Подходит любое из них. Если пусто — запись всегда в запросе.") },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = secondaryKeysText,
+                    onValueChange = { secondaryKeysText = it; error = null },
+                    label = { Text("Дополнительные ключи (все сразу)") },
+                    placeholder = { Text("можно оставить пустым") },
+                    supportingText = { Text("Запись сработает, только если встретятся все эти слова.") },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -484,6 +541,59 @@ private fun LorebookEntryDialog(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Постоянная запись", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Всегда в запросе, без ключевых слов",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = constant, onCheckedChange = { constant = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("В конце запроса", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Перед ответом, а не в системной инструкции",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = tailPlacement, onCheckedChange = { tailPlacement = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = orderText,
+                        onValueChange = { orderText = it.filter { ch -> ch.isDigit() || ch == '-' }.take(5) },
+                        label = { Text("Порядок") },
+                        supportingText = { Text("Больше — важнее") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = depthText,
+                        onValueChange = { depthText = it.filter { ch -> ch.isDigit() }.take(2) },
+                        label = { Text("Глубина") },
+                        supportingText = { Text("Сообщений") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 if (error != null) {
                     Text(
                         text = error.orEmpty(),
@@ -502,13 +612,23 @@ private fun LorebookEntryDialog(
                         error = "Введите содержимое записи."
                         return@TextButton
                     }
-                    val keys = keysText.split(',', '\n', ';')
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                        .distinctBy { it.lowercase() }
+                    val keys = splitWords(keysText)
+                    val secondaryKeys = splitWords(secondaryKeysText)
+                    val draft = LorebookEntryDraft(
+                        title = cleanTitle,
+                        keys = keys,
+                        content = cleanContent,
+                        constant = constant,
+                        secondaryKeys = secondaryKeys,
+                        order = orderText.toIntOrNull()?.coerceIn(MIN_LOREBOOK_ORDER, MAX_LOREBOOK_ORDER)
+                            ?: DEFAULT_LOREBOOK_ORDER,
+                        scanDepth = depthText.toIntOrNull()?.coerceIn(1, MAX_LOREBOOK_SCAN_DEPTH)
+                            ?: DEFAULT_LOREBOOK_SCAN_DEPTH,
+                        placement = if (tailPlacement) PLACEMENT_TAIL else PLACEMENT_SYSTEM,
+                    )
                     error = null
                     saving = true
-                    onSave(cleanTitle, keys, cleanContent) { ok ->
+                    onSave(draft) { ok ->
                         saving = false
                         if (!ok) error = "Не удалось сохранить запись. Повторите попытку."
                     }

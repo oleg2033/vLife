@@ -5,6 +5,19 @@ const val ROLE_ASSISTANT = "assistant"
 const val BUILT_IN_AUTHOR = "vLife"
 const val AI_BADGE = "vLife"
 
+/** Позиция записи Lorebook в запросе: в системной инструкции или в конце, перед ответом. */
+const val PLACEMENT_SYSTEM = "system"
+const val PLACEMENT_TAIL = "tail"
+
+const val DEFAULT_LOREBOOK_ORDER = 100
+const val DEFAULT_LOREBOOK_SCAN_DEPTH = 4
+const val MAX_LOREBOOK_SCAN_DEPTH = 20
+const val MIN_LOREBOOK_ORDER = -1000
+const val MAX_LOREBOOK_ORDER = 1000
+
+/** Температура ответа: 0.8 даёт живость речи и не уводит от образа. */
+const val ANSWER_TEMPERATURE = 0.8
+
 /** Провайдер ответов: GigaChat или альтернативный OpenAI-совместимый API. */
 enum class AiProvider(val id: String, val title: String) {
     GIGACHAT("gigachat", "GigaChat"),
@@ -65,6 +78,16 @@ data class Character(
     val memoryCovered: Int = 0,
     /** Начальная сцена чата: место, положение персонажей, время действия. */
     val scene: String = "",
+    /** Примеры диалога (mes_example): как персонаж говорит и отвечает. */
+    val examples: String = "",
+    /** Заметка персонажа перед ответом (post_history_instructions). */
+    val postHistory: String = "",
+    /** Имя собеседника (пользователя). */
+    val userName: String = "",
+    /** Персона пользователя: кто он, возраст, характер, отношения с персонажем. */
+    val userPersona: String = "",
+    /** Дополнительные приветствия (alternate_greetings). */
+    val altGreetings: List<String> = emptyList(),
 )
 
 data class LorebookEntry(
@@ -73,6 +96,16 @@ data class LorebookEntry(
     val title: String,
     val keys: List<String>,
     val content: String,
+    /** Запись активна всегда, даже без совпадения ключей. */
+    val constant: Boolean = false,
+    /** Дополнительные ключи: все должны встретиться в переписке. */
+    val secondaryKeys: List<String> = emptyList(),
+    /** Порядок важности: чем больше, тем выше приоритет и раньше попадает в бюджет. */
+    val order: Int = DEFAULT_LOREBOOK_ORDER,
+    /** Сколько последних сообщений просматривать при поиске ключей. */
+    val scanDepth: Int = DEFAULT_LOREBOOK_SCAN_DEPTH,
+    /** Где разместить запись: в системной инструкции или в конце, перед ответом. */
+    val placement: String = PLACEMENT_SYSTEM,
 )
 
 /** Запись Lorebook до сохранения в базу (используется при импорте и создании). */
@@ -80,6 +113,11 @@ data class LorebookEntryDraft(
     val title: String,
     val keys: List<String>,
     val content: String,
+    val constant: Boolean = false,
+    val secondaryKeys: List<String> = emptyList(),
+    val order: Int = DEFAULT_LOREBOOK_ORDER,
+    val scanDepth: Int = DEFAULT_LOREBOOK_SCAN_DEPTH,
+    val placement: String = PLACEMENT_SYSTEM,
 )
 
 data class ImportedCharacter(
@@ -90,6 +128,11 @@ data class ImportedCharacter(
     val avatar: String,
     val author: String,
     val lorebook: List<LorebookEntryDraft>,
+    val examples: String = "",
+    val postHistory: String = "",
+    val userName: String = "",
+    val userPersona: String = "",
+    val altGreetings: List<String> = emptyList(),
 )
 
 data class ChatMessage(
@@ -115,16 +158,41 @@ data class ChatError(
     val needsApiKey: Boolean = false,
 )
 
+/** Одно сообщение запроса к модели. */
+data class PromptMessage(val role: String, val content: String)
+
 /**
- * Системная инструкция для каждого запроса к Гигачат.
- * В неё входят компактное описание персонажа, память о старых событиях
- * диалога и только активные записи Lorebook: запись подключается, если
- * её ключевое слово встретилось в последних сообщениях переписки.
- * Суммарный объём активных записей ограничен.
+ * Готовая разбивка запроса на части:
+ * system — системная инструкция, examples — примеры диалога (пары user/assistant
+ * перед историей), tail — заметка и сведения, которые ставятся в конец запроса.
+ */
+data class PromptParts(
+    val system: String,
+    val examples: List<PromptMessage> = emptyList(),
+    val tail: String = "",
+)
+
+/** Подставляет {{char}} и {{user}} в текст персонажа. */
+fun applyPlaceholders(text: String, character: Character): String {
+    val charName = character.name.trim().ifBlank { "Персонаж" }
+    val userName = character.userName.trim().ifBlank { "Пользователь" }
+    return text
+        .replace("{{char}}", charName, ignoreCase = true)
+        .replace("{{user}}", userName, ignoreCase = true)
+        .replace("<BOT>", charName)
+        .replace("<USER>", userName)
+}
+
+/**
+ * Системная инструкция для каждого запроса к модели.
+ * В неё входят компактное описание персонажа, персона пользователя, закреплённые
+ * сообщения, память о старых событиях диалога и активные записи Lorebook
+ * (постоянные и те, чьи ключи встретились в последних сообщениях).
  */
 fun Character.systemInstruction(
     lorebook: List<LorebookEntry> = emptyList(),
     history: List<ChatMessage> = emptyList(),
+    pinned: List<ChatMessage> = history.filter { it.pinned },
 ): String {
     val builder = StringBuilder()
     builder.append("Ты — персонаж по имени «${name.trim()}».")
@@ -138,11 +206,28 @@ fun Character.systemInstruction(
     builder.append(" Пиши на русском языке, оставайся в образе и не упоминай, что ты ИИ или языковая модель.")
     builder.append(" Речь персонажа бери в кавычки, а описание действий и мыслей пиши без кавычек.")
 
-    val sceneText = scene.trim()
+    val personaName = userName.trim().ifBlank { "Пользователь" }
+    val personaText = applyPlaceholders(userPersona.trim(), this)
+    if (userName.isNotBlank() || personaText.isNotBlank()) {
+        builder.append("\n\nТвой собеседник: $personaName.")
+        if (personaText.isNotBlank()) builder.append(" ").append(personaText.take(MAX_USER_PERSONA_CHARS))
+    }
+
+    val sceneText = applyPlaceholders(scene.trim(), this)
     if (sceneText.isNotBlank()) {
         builder.append("\n\nНачальная сцена: где происходит действие, как расположены персонажи и какое сейчас время. ")
         builder.append("Учитывай её и не противоречь ей:\n")
         builder.append(sceneText.take(MAX_SCENE_CHARS))
+    }
+
+    val pinnedText = pinned
+        .filter { it.content.isNotBlank() }
+        .takeLast(MAX_PINNED_MESSAGES)
+    if (pinnedText.isNotEmpty()) {
+        builder.append("\n\nВажные моменты, которые пользователь закрепил в переписке (помни о них):")
+        pinnedText.forEach { message ->
+            builder.append("\n— ${message.content.trim().take(MAX_PINNED_CHARS)}")
+        }
     }
 
     val memoryText = memory.trim()
@@ -152,6 +237,7 @@ fun Character.systemInstruction(
     }
 
     val active = activeLorebookEntries(lorebook, history)
+        .filter { it.placement != PLACEMENT_TAIL }
     if (active.isNotEmpty()) {
         builder.append("\n\nСведения о персонаже и мире (используй, когда это уместно):")
         active.forEach { entry ->
@@ -159,6 +245,133 @@ fun Character.systemInstruction(
         }
     }
     return builder.toString()
+}
+
+/**
+ * Собирает все части запроса: системную инструкцию, примеры диалога
+ * (из карточки и удачные ответы из старой переписки) и конец запроса
+ * (записи Lorebook с позицией «в конце» и заметку персонажа).
+ */
+fun Character.buildPrompt(
+    lorebook: List<LorebookEntry> = emptyList(),
+    history: List<ChatMessage> = emptyList(),
+): PromptParts {
+    val system = systemInstruction(lorebook, history)
+
+    val fewShot = ArrayList<PromptMessage>()
+    fewShot.addAll(parseDialogueExamples(examples, this))
+    fewShot.addAll(likedHistoryExamples(history))
+
+    val tailBuilder = StringBuilder()
+    val tailEntries = activeLorebookEntries(lorebook, history)
+        .filter { it.placement == PLACEMENT_TAIL }
+    if (tailEntries.isNotEmpty()) {
+        tailBuilder.append("Сведения о мире, важные прямо сейчас:")
+        tailEntries.forEach { entry ->
+            tailBuilder.append("\n— ${entry.title.trim().ifBlank { "Запись" }}: ${entry.content.trim()}")
+        }
+    }
+    val note = applyPlaceholders(postHistory.trim(), this)
+    if (note.isNotBlank()) {
+        if (tailBuilder.isNotEmpty()) tailBuilder.append("\n\n")
+        tailBuilder.append("Напоминание перед ответом:\n").append(note.take(MAX_POST_HISTORY_CHARS))
+    }
+
+    return PromptParts(
+        system = system,
+        examples = fewShot,
+        tail = tailBuilder.toString(),
+    )
+}
+
+/**
+ * Разбирает примеры диалога из карточки. Понимает формат Character Card V2
+ * («<START>», строки «{{user}}: …» и «{{char}}: …»), а также строки
+ * «Пользователь: …» и «Персонаж: …».
+ */
+fun parseDialogueExamples(raw: String, character: Character): List<PromptMessage> {
+    val text = raw.trim()
+    if (text.isEmpty()) return emptyList()
+    val charName = character.name.trim()
+    val userName = character.userName.trim()
+    val blocks = if (text.contains("<START>", ignoreCase = true)) {
+        Regex("(?i)<START>").split(text)
+    } else {
+        listOf(text)
+    }
+    val result = ArrayList<PromptMessage>()
+    blocks.forEach { block ->
+        var currentRole: String? = null
+        val current = StringBuilder()
+        fun flush() {
+            val role = currentRole
+            val body = current.toString().trim()
+            current.clear()
+            if (role == null || body.isEmpty()) return
+            if (result.isNotEmpty() && result.last().role == role) {
+                result[result.lastIndex] = PromptMessage(role, result.last().content + "\n" + body)
+            } else {
+                result.add(PromptMessage(role, body))
+            }
+        }
+        block.lines().forEach { line ->
+            val speaker = speakerOf(line, charName, userName)
+            if (speaker != null) {
+                flush()
+                currentRole = speaker.first
+                current.append(speaker.second)
+            } else {
+                if (current.isNotEmpty()) current.append("\n")
+                current.append(line.trimEnd())
+            }
+        }
+        flush()
+    }
+    return result
+        .filter { it.content.isNotBlank() }
+        .map { PromptMessage(it.role, applyPlaceholders(it.content, character)) }
+        .take(MAX_EXAMPLE_MESSAGES)
+}
+
+/** Возвращает роль и начало реплики, если строка начинается с имени говорящего. */
+private fun speakerOf(line: String, charName: String, userName: String): Pair<String, String>? {
+    val colon = line.indexOf(':')
+    if (colon < 0 || colon > 40) return null
+    val label = line.substring(0, colon)
+        .trim()
+        .lowercase()
+        .trim('{', '}', '<', '>', ' ')
+    if (label.isEmpty()) return null
+    val isUser = label in USER_LABELS || (userName.isNotBlank() && label == userName.lowercase())
+    val isChar = label in CHAR_LABELS || (charName.isNotBlank() && label == charName.lowercase())
+    val rest = line.substring(colon + 1).trimStart()
+    return when {
+        isUser && !isChar -> ROLE_USER to rest
+        isChar && !isUser -> ROLE_ASSISTANT to rest
+        else -> null
+    }
+}
+
+/** Удачные ответы (оценка «нравится») из старой переписки как примеры стиля. */
+private fun likedHistoryExamples(history: List<ChatMessage>): List<PromptMessage> {
+    val old = history.dropLast(ACTIVE_HISTORY_MESSAGES)
+    if (old.size < 2) return emptyList()
+    val pairs = ArrayList<Pair<ChatMessage, ChatMessage>>()
+    for (index in 1 until old.size) {
+        val prev = old[index - 1]
+        val current = old[index]
+        if (prev.isUser && !current.isUser && current.feedback > 0 &&
+            prev.content.isNotBlank() && current.content.isNotBlank()
+        ) {
+            pairs.add(prev to current)
+        }
+    }
+    return pairs.takeLast(MAX_LIKED_EXAMPLES).flatMap { (user, assistant) ->
+        listOf(
+            PromptMessage(ROLE_USER, user.content.trim()),
+            PromptMessage(ROLE_ASSISTANT, assistant.content.trim()),
+        )
+    }
 }
 
 /**
@@ -175,38 +388,49 @@ fun compactDescription(raw: String): String {
 }
 
 /**
- * Возвращает активные записи Lorebook в порядке важности.
- * Запись активна, если её ключ встретился в последних сообщениях (или у неё нет ключей —
- * тогда она подключается всегда и идёт в конце). Чем больше точных совпадений и чем
- * длиннее совпавший ключ, тем выше приоритет. Суммарная длина ограничена.
+ * Возвращает активные записи Lorebook в порядке важности (World Info).
+ * Запись активна, если она постоянная, или в её последних сообщениях
+ * (глубина поиска) встретился хотя бы один основной ключ и все дополнительные.
+ * Чем больше порядок, тем выше приоритет. Суммарная длина ограничена.
  */
 fun activeLorebookEntries(
     lorebook: List<LorebookEntry>,
     history: List<ChatMessage>,
 ): List<LorebookEntry> {
     if (lorebook.isEmpty()) return emptyList()
-    val recent = history.takeLast(LOREBOOK_CONTEXT_MESSAGES)
-    val haystack = recent.joinToString("\n") { it.content }.lowercase()
     val lastUser = history.lastOrNull { it.isUser }?.content?.lowercase().orEmpty()
 
     val scored = lorebook.mapNotNull { entry ->
+        val content = entry.content.trim()
+        if (content.isEmpty()) return@mapNotNull null
         val keys = entry.keys.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
-        if (keys.isEmpty()) {
-            entry to 0
-        } else {
-            val matched = keys.filter { haystack.contains(it) }
-            if (matched.isEmpty()) return@mapNotNull null
-            val inLastUser = matched.count { lastUser.contains(it) }
-            val precision = matched.maxOf { it.length }.coerceAtMost(40)
-            entry to (100 + matched.size * 20 + inLastUser * 30 + precision)
+        val secondary = entry.secondaryKeys.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+        val depth = entry.scanDepth.coerceIn(1, MAX_LOREBOOK_SCAN_DEPTH)
+        val recent = history.takeLast(depth)
+        val haystack = recent.joinToString("\n") { it.content }.lowercase()
+
+        val score: Int? = when {
+            entry.constant || (keys.isEmpty() && secondary.isEmpty()) -> 0
+            keys.isEmpty() -> null
+            keys.none { haystack.contains(it) } -> null
+            secondary.isNotEmpty() && secondary.any { !haystack.contains(it) } -> null
+            else -> {
+                val matched = keys.filter { haystack.contains(it) }
+                val inLastUser = matched.count { lastUser.contains(it) }
+                val precision = matched.maxOf { it.length }.coerceAtMost(40)
+                100 + matched.size * 20 + inLastUser * 30 + precision
+            }
         }
-    }.sortedByDescending { it.second }
+        score?.let { entry to it }
+    }.sortedWith(
+        compareByDescending<Pair<LorebookEntry, Int>> { it.first.order }
+            .thenByDescending { it.second },
+    )
 
     val result = ArrayList<LorebookEntry>()
     var budget = MAX_LOREBOOK_CHARS
     for ((entry, _) in scored) {
         val content = entry.content.trim()
-        if (content.isEmpty()) continue
         if (content.length <= budget) {
             result.add(entry)
             budget -= content.length
@@ -222,9 +446,10 @@ fun activeLorebookEntries(
 
 /** Системная инструкция для обновления сводки (памяти) диалога. */
 fun memorySummarySystemPrompt(): String =
-    "Ты ведёшь краткую память о диалоге пользователя с персонажем. " +
-        "Сохраняй важные факты: имена, родство и отношения, опеку, договорённости, поездки, " +
-        "события, чувства и обещания. Пиши на русском языке, коротко, списком или короткими фразами. " +
+    "Ты ведёшь память о диалоге пользователя с персонажем. " +
+        "Составляй краткую сводку по разделам: «Отношения:» (кто кому кем приходится, как относятся), " +
+        "«События:» (что произошло), «Договорённости:» (обещания, планы), «Чувства:» (что чувствуют герои), " +
+        "«Прочее:» (важные детали). Пиши на русском языке, коротко, короткими фразами. " +
         "Не придумывай того, чего не было, и не пересказывай приветствия и мелочи. " +
         "Верни только обновлённую память, без пояснений."
 
@@ -244,8 +469,15 @@ fun memorySummaryUserPrompt(memory: String, messages: List<ChatMessage>): String
     return builder.toString()
 }
 
-private const val LOREBOOK_CONTEXT_MESSAGES = 4
-private const val MAX_LOREBOOK_CHARS = 6000
+private const val MAX_LOREBOOK_CHARS = 8000
 private const val MIN_LOREBOOK_ENTRY_CHARS = 200
-private const val MAX_DESCRIPTION_CHARS = 1200
+private const val MAX_DESCRIPTION_CHARS = 3000
 private const val MAX_SCENE_CHARS = 2000
+private const val MAX_USER_PERSONA_CHARS = 1500
+private const val MAX_POST_HISTORY_CHARS = 1500
+private const val MAX_PINNED_MESSAGES = 5
+private const val MAX_PINNED_CHARS = 400
+private const val MAX_EXAMPLE_MESSAGES = 30
+private const val MAX_LIKED_EXAMPLES = 3
+private val USER_LABELS = setOf("user", "пользователь", "собеседник", "ты")
+private val CHAR_LABELS = setOf("char", "character", "bot", "assistant", "персонаж", "ассистент", "бот")

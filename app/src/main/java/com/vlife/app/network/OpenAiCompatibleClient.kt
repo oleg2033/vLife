@@ -1,8 +1,11 @@
 package com.vlife.app.network
 
 import android.util.Log
+import com.vlife.app.data.ANSWER_TEMPERATURE
 import com.vlife.app.data.ChatMessage
 import com.vlife.app.data.ChatResult
+import com.vlife.app.data.PromptParts
+import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.TokenUsage
 import com.vlife.app.data.memorySummarySystemPrompt
 import com.vlife.app.data.memorySummaryUserPrompt
@@ -34,7 +37,7 @@ class OpenAiCompatibleClient : AiClient {
 
     override suspend fun sendMessage(
         apiKey: String,
-        systemPrompt: String,
+        prompt: PromptParts,
         history: List<ChatMessage>,
         model: String?,
         maxTokens: Int,
@@ -42,14 +45,14 @@ class OpenAiCompatibleClient : AiClient {
     ): ChatResult = withContext(Dispatchers.IO) {
         val url = buildEndpoint(baseUrl)
         val requestedModel = requireModel(model)
-        val messages = buildRequestMessages(systemPrompt, history)
+        val messages = buildRequestMessages(prompt, history)
         complete(url, apiKey.trim(), requestedModel, messages, maxTokens, logLabel = "chat")
     }
 
     /** Потоковый ответ (stream: true) в формате OpenAI SSE. */
     suspend fun sendMessageStream(
         apiKey: String,
-        systemPrompt: String,
+        prompt: PromptParts,
         history: List<ChatMessage>,
         model: String?,
         maxTokens: Int,
@@ -58,7 +61,7 @@ class OpenAiCompatibleClient : AiClient {
     ): ChatResult = withContext(Dispatchers.IO) {
         val url = buildEndpoint(baseUrl)
         val requestedModel = requireModel(model)
-        val messages = buildRequestMessages(systemPrompt, history)
+        val messages = buildRequestMessages(prompt, history)
         streamComplete(url, apiKey.trim(), requestedModel, messages, maxTokens, onChunk)
     }
 
@@ -201,6 +204,7 @@ class OpenAiCompatibleClient : AiClient {
             .put("model", model)
             .put("messages", requestMessages)
             .put("stream", stream)
+            .put("temperature", ANSWER_TEMPERATURE)
         if (maxTokens > 0) {
             payload.put("max_tokens", maxTokens)
         }
@@ -340,22 +344,43 @@ class OpenAiCompatibleClient : AiClient {
         }
     }
 
-    private fun buildRequestMessages(systemPrompt: String, history: List<ChatMessage>): JSONArray {
+    private fun buildRequestMessages(prompt: PromptParts, history: List<ChatMessage>): JSONArray {
         val messages = JSONArray()
         messages.put(
             JSONObject()
                 .put("role", "system")
-                .put("content", systemPrompt.trim()),
+                .put("content", prompt.system.trim()),
         )
-        history.takeLast(MAX_HISTORY_MESSAGES).forEach { message ->
-            val content = message.content.ifBlank {
+        prompt.examples.forEach { example ->
+            messages.put(
+                JSONObject()
+                    .put("role", example.role)
+                    .put("content", example.content),
+            )
+        }
+        val recent = history.takeLast(MAX_HISTORY_MESSAGES)
+        val tail = prompt.tail.trim()
+        var tailAttached = false
+        recent.forEachIndexed { index, message ->
+            var content = message.content.ifBlank {
                 if (message.imagePath.isNotBlank()) "Посмотри на это изображение." else ""
             }
-            if (content.isBlank()) return@forEach
+            if (index == recent.lastIndex && tail.isNotEmpty() && message.role == ROLE_USER && content.isNotBlank()) {
+                content = content.trimEnd() + "\n\n" + tail
+                tailAttached = true
+            }
+            if (content.isBlank()) return@forEachIndexed
             messages.put(
                 JSONObject()
                     .put("role", message.role)
                     .put("content", content),
+            )
+        }
+        if (tail.isNotEmpty() && !tailAttached) {
+            messages.put(
+                JSONObject()
+                    .put("role", "system")
+                    .put("content", tail),
             )
         }
         return messages

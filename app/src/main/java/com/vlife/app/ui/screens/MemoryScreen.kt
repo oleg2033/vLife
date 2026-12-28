@@ -48,6 +48,7 @@ import com.vlife.app.ui.components.CharacterAvatar
 @Composable
 fun MemoryScreen(
     character: Character,
+    summaryStep: Int = MEMORY_SUMMARY_STEP,
     onBack: () -> Unit,
     onSaveMemory: (String, (Boolean) -> Unit) -> Unit,
     onRefreshSummary: ((Boolean, String?) -> Unit) -> Unit,
@@ -242,7 +243,7 @@ fun MemoryScreen(
 
             Text(
                 text = "Сводка обновляется сама, когда за пределами последних " +
-                    "$ACTIVE_HISTORY_MESSAGES сообщений накапливается $MEMORY_SUMMARY_STEP новых. " +
+                    "$ACTIVE_HISTORY_MESSAGES сообщений накапливается $summaryStep новых. " +
                     "Ручные правки при этом сохраняются и учитываются при следующем обновлении.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -3,11 +3,14 @@ package com.vlife.app
 import com.vlife.app.data.Character
 import com.vlife.app.data.ChatMessage
 import com.vlife.app.data.LorebookEntry
+import com.vlife.app.data.PLACEMENT_TAIL
 import com.vlife.app.data.ROLE_ASSISTANT
 import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.activeLorebookEntries
+import com.vlife.app.data.buildPrompt
 import com.vlife.app.data.compactDescription
 import com.vlife.app.data.messagesCountText
+import com.vlife.app.data.parseDialogueExamples
 import com.vlife.app.data.systemInstruction
 import com.vlife.app.network.drawCommandMode
 import org.junit.Assert.assertEquals
@@ -35,9 +38,9 @@ class ModelsTest {
         val short = "Короткое описание."
         assertEquals(short, compactDescription(short))
 
-        val long = "Первое предложение. " + "Очень длинный текст без точек ".repeat(80)
+        val long = "Первое предложение. " + "Очень длинный текст без точек ".repeat(140)
         val compact = compactDescription(long)
-        assertTrue(compact.length <= 1202)
+        assertTrue(compact.length <= 3002)
         assertTrue(compact.endsWith("…"))
     }
 
@@ -125,6 +128,101 @@ class ModelsTest {
         )
         val prompt = character.systemInstruction(lorebook, listOf(userMessage(1, "Как дела?")))
         assertFalse(prompt.contains("Секрет про море."))
+    }
+
+    @Test
+    fun dialogueExamplesAcceptV2AndRussianLabels() {
+        val character = Character(
+            id = 1,
+            name = "Санька",
+            slogan = "",
+            description = "Описание.",
+            greeting = "Привет!",
+            avatar = "✨",
+            author = "vLife",
+            isBuiltin = false,
+            userName = "Олег",
+            examples = "<START>\n{{user}}: Привет!\n{{char}}: «Привет!» — улыбнулся он.\n<START>\nПользователь: Как дела?\nПерсонаж: Нормально.",
+        )
+        val messages = parseDialogueExamples(character.examples, character)
+        assertEquals(4, messages.size)
+        assertEquals(ROLE_USER, messages[0].role)
+        assertEquals("Привет!", messages[0].content)
+        assertEquals(ROLE_ASSISTANT, messages[1].role)
+        assertEquals("«Привет!» — улыбнулся он.", messages[1].content)
+        assertEquals("Как дела?", messages[2].content)
+        assertEquals("Нормально.", messages[3].content)
+    }
+
+    @Test
+    fun buildPromptAddsPostHistoryTailAndUserPersona() {
+        val character = Character(
+            id = 1,
+            name = "Санька",
+            slogan = "",
+            description = "Описание.",
+            greeting = "Привет!",
+            avatar = "✨",
+            author = "vLife",
+            isBuiltin = false,
+            userName = "Олег",
+            userPersona = "Олег — старший брат.",
+            postHistory = "{{char}} говорит кратко и называет собеседника по имени.",
+            examples = "Пользователь: Привет!\nПерсонаж: Привет!",
+        )
+        val prompt = character.buildPrompt()
+        assertTrue(prompt.system.contains("Олег"))
+        assertTrue(prompt.system.contains("старший брат"))
+        assertEquals(2, prompt.examples.size)
+        assertTrue(prompt.tail.contains("Санька говорит кратко"))
+    }
+
+    @Test
+    fun pinnedMessageGoesToSystemInstruction() {
+        val character = Character(
+            id = 1,
+            name = "Тест",
+            slogan = "",
+            description = "Описание.",
+            greeting = "Привет!",
+            avatar = "✨",
+            author = "vLife",
+            isBuiltin = false,
+        )
+        val pinned = userMessage(1, "Помни: меня зовут Олег").copy(pinned = true)
+        val prompt = character.systemInstruction(history = listOf(pinned, userMessage(2, "Как дела?")))
+        assertTrue(prompt.contains("Помни: меня зовут Олег"))
+    }
+
+    @Test
+    fun lorebookWorldInfoRulesWork() {
+        val entries = listOf(
+            LorebookEntry(1, 1, "Постоянная", listOf("опека"), "Всегда в запросе.", constant = true),
+            LorebookEntry(2, 1, "Пара", listOf("лес"), "Лес и море.", secondaryKeys = listOf("море")),
+            LorebookEntry(3, 1, "Конец", listOf("ночь"), "Секрет ночи.", placement = PLACEMENT_TAIL),
+        )
+        val history = listOf(
+            userMessage(1, "Пойдём в лес"),
+            assistantMessage(2, "«Идём!»"),
+            userMessage(3, "Уже ночь"),
+        )
+        val active = activeLorebookEntries(entries, history)
+        assertTrue(active.any { it.title == "Постоянная" })
+        assertFalse(active.any { it.title == "Пара" })
+        val character = Character(
+            id = 1,
+            name = "Тест",
+            slogan = "",
+            description = "Описание.",
+            greeting = "Привет!",
+            avatar = "✨",
+            author = "vLife",
+            isBuiltin = false,
+        )
+        val prompt = character.buildPrompt(entries, history)
+        assertTrue(prompt.system.contains("Всегда в запросе."))
+        assertFalse(prompt.system.contains("Секрет ночи."))
+        assertTrue(prompt.tail.contains("Секрет ночи."))
     }
 
     private fun userMessage(id: Long, content: String) = ChatMessage(

@@ -84,6 +84,11 @@ fun CharacterEditScreen(
         greeting: String,
         avatar: String,
         author: String,
+        examples: String,
+        postHistory: String,
+        userName: String,
+        userPersona: String,
+        altGreetings: List<String>,
         importedLorebook: List<LorebookEntryDraft>?,
         onResult: (Boolean) -> Unit,
     ) -> Unit,
@@ -96,6 +101,11 @@ fun CharacterEditScreen(
     var slogan by rememberSaveable(character?.id) { mutableStateOf(character?.slogan.orEmpty()) }
     var description by rememberSaveable(character?.id) { mutableStateOf(character?.description.orEmpty()) }
     var greeting by rememberSaveable(character?.id) { mutableStateOf(character?.greeting.orEmpty()) }
+    var examples by rememberSaveable(character?.id) { mutableStateOf(character?.examples.orEmpty()) }
+    var postHistory by rememberSaveable(character?.id) { mutableStateOf(character?.postHistory.orEmpty()) }
+    var userName by rememberSaveable(character?.id) { mutableStateOf(character?.userName.orEmpty()) }
+    var userPersona by rememberSaveable(character?.id) { mutableStateOf(character?.userPersona.orEmpty()) }
+    var altGreetings by remember(character?.id) { mutableStateOf(character?.altGreetings.orEmpty()) }
     var avatar by rememberSaveable(character?.id) { mutableStateOf(character?.avatar ?: "✨") }
     var author by rememberSaveable(character?.id) {
         mutableStateOf(character?.author?.removePrefix("@") ?: BUILT_IN_AUTHOR)
@@ -131,6 +141,11 @@ fun CharacterEditScreen(
                     slogan = imported.slogan
                     description = imported.description
                     greeting = imported.greeting
+                    examples = imported.examples
+                    postHistory = imported.postHistory
+                    userName = imported.userName
+                    userPersona = imported.userPersona
+                    altGreetings = imported.altGreetings
                     avatar = imported.avatar
                     author = imported.author.removePrefix("@")
                     importedLorebook = imported.lorebook
@@ -194,6 +209,11 @@ fun CharacterEditScreen(
                 trimmedGreeting,
                 avatar,
                 author.trim().trimStart('@').filterNot { it.isWhitespace() },
+                examples.trim(),
+                postHistory.trim(),
+                userName.trim(),
+                userPersona.trim(),
+                altGreetings,
                 importedLorebook,
             ) { ok ->
                 saving = false
@@ -433,6 +453,42 @@ fun CharacterEditScreen(
                 errorText = if (greetingError) "Введите приветственное сообщение." else null,
             )
 
+            LabeledField(
+                label = "Примеры диалога",
+                value = examples,
+                onValueChange = { examples = it.take(MAX_EXAMPLES) },
+                maxLength = MAX_EXAMPLES,
+                placeholder = "Пользователь: Привет!\nПерсонаж: «Привет!» — улыбнулся он.\n«<START>» — граница другого примера",
+                minLines = 4,
+            )
+
+            LabeledField(
+                label = "Заметка перед ответом",
+                value = postHistory,
+                onValueChange = { postHistory = it.take(MAX_POST_HISTORY) },
+                maxLength = MAX_POST_HISTORY,
+                placeholder = "Напоминание персонажу перед каждым ответом: тон, поведение, {{user}}, {{char}}",
+                minLines = 3,
+            )
+
+            LabeledField(
+                label = "Имя пользователя (собеседник)",
+                value = userName,
+                onValueChange = { userName = it.take(MAX_USER_NAME) },
+                maxLength = MAX_USER_NAME,
+                placeholder = "Например, Олег (можно оставить пустым)",
+                singleLine = true,
+            )
+
+            LabeledField(
+                label = "Персона пользователя",
+                value = userPersona,
+                onValueChange = { userPersona = it.take(MAX_USER_PERSONA) },
+                maxLength = MAX_USER_PERSONA,
+                placeholder = "Кто он, возраст, характер, кем приходится персонажу…",
+                minLines = 3,
+            )
+
             OutlinedTextField(
                 value = author,
                 onValueChange = { author = it.take(30) },
@@ -634,5 +690,9 @@ private fun EmojiOption(
 
 private const val MAX_NAME = 40
 private const val MAX_SLOGAN = 100
-private const val MAX_DESCRIPTION = 2000
+private const val MAX_DESCRIPTION = 8000
 private const val MAX_GREETING = 4096
+private const val MAX_EXAMPLES = 8000
+private const val MAX_POST_HISTORY = 2000
+private const val MAX_USER_NAME = 60
+private const val MAX_USER_PERSONA = 2000

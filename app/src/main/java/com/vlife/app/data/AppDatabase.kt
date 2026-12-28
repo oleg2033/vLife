@@ -33,7 +33,12 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 created_at INTEGER NOT NULL,
                 memory TEXT NOT NULL DEFAULT '',
                 memory_covered INTEGER NOT NULL DEFAULT 0,
-                scene TEXT NOT NULL DEFAULT ''
+                scene TEXT NOT NULL DEFAULT '',
+                examples TEXT NOT NULL DEFAULT '',
+                post_history TEXT NOT NULL DEFAULT '',
+                user_name TEXT NOT NULL DEFAULT '',
+                user_persona TEXT NOT NULL DEFAULT '',
+                alt_greetings TEXT NOT NULL DEFAULT '[]'
             )
             """.trimIndent()
         )
@@ -109,6 +114,32 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         if (oldVersion < 9) {
             ensureCharacterSceneColumn(db)
         }
+        if (oldVersion < 10) {
+            addColumnIfMissing(db, "characters", "examples", "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(db, "characters", "post_history", "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(db, "characters", "user_name", "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(db, "characters", "user_persona", "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(db, "characters", "alt_greetings", "TEXT NOT NULL DEFAULT '[]'")
+            addColumnIfMissing(db, "lorebook_entries", "constant", "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(db, "lorebook_entries", "secondary_keys", "TEXT NOT NULL DEFAULT '[]'")
+            addColumnIfMissing(db, "lorebook_entries", "order_index", "INTEGER NOT NULL DEFAULT $DEFAULT_LOREBOOK_ORDER")
+            addColumnIfMissing(db, "lorebook_entries", "scan_depth", "INTEGER NOT NULL DEFAULT $DEFAULT_LOREBOOK_SCAN_DEPTH")
+            addColumnIfMissing(db, "lorebook_entries", "placement", "TEXT NOT NULL DEFAULT '$PLACEMENT_SYSTEM'")
+        }
+    }
+
+    /** Добавляет колонку в таблицу, только если её ещё нет. */
+    private fun addColumnIfMissing(db: SQLiteDatabase, table: String, column: String, definition: String) {
+        val existing = HashSet<String>()
+        db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            val nameIndex = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIndex >= 0) existing.add(cursor.getString(nameIndex))
+            }
+        }
+        if (column !in existing) {
+            db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
+        }
     }
 
     /** Добавляет колонку начальной сцены чата в characters, если её ещё нет. */
@@ -179,6 +210,11 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 title TEXT NOT NULL,
                 keys TEXT NOT NULL,
                 content TEXT NOT NULL,
+                constant INTEGER NOT NULL DEFAULT 0,
+                secondary_keys TEXT NOT NULL DEFAULT '[]',
+                order_index INTEGER NOT NULL DEFAULT $DEFAULT_LOREBOOK_ORDER,
+                scan_depth INTEGER NOT NULL DEFAULT $DEFAULT_LOREBOOK_SCAN_DEPTH,
+                placement TEXT NOT NULL DEFAULT '$PLACEMENT_SYSTEM',
                 created_at INTEGER NOT NULL,
                 FOREIGN KEY(character_id) REFERENCES characters(id) ON DELETE CASCADE
             )
@@ -457,6 +493,11 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     put("memory", data.memory)
                     put("memory_covered", data.memoryCovered.coerceAtLeast(0))
                     put("scene", data.scene)
+                    put("examples", data.examples)
+                    put("post_history", data.postHistory)
+                    put("user_name", data.userName)
+                    put("user_persona", data.userPersona)
+                    put("alt_greetings", encodeKeys(data.altGreetings))
                 }
                 db.update("characters", values, "id = ?", arrayOf(id.toString()))
                 val oldPaths = collectImagePaths(db, "character_id = ?", arrayOf(id.toString()))
@@ -475,6 +516,11 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     avatar = avatar,
                     author = author,
                     isBuiltin = false,
+                    examples = data.examples,
+                    postHistory = data.postHistory,
+                    userName = data.userName,
+                    userPersona = data.userPersona,
+                    altGreetings = data.altGreetings,
                 )
                 val values = ContentValues().apply {
                     put("memory", data.memory)
@@ -485,7 +531,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 updated = false
             }
             data.lorebook.forEach { entry ->
-                insertLorebookRow(db, id, entry.title, entry.keys, entry.content)
+                insertLorebookRow(db, id, entry)
             }
             data.messages.forEach { message ->
                 insertMessageRow(
@@ -526,8 +572,13 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 put("scene", "")
             }
             db.update("characters", memoryValues, "id = ?", arrayOf(characterId.toString()))
-            if (character.greeting.isNotBlank()) {
-                insertMessageRow(db, characterId, ROLE_ASSISTANT, character.greeting)
+            // Приветствие выбирается случайно из основного и дополнительных.
+            val greetings = (listOf(character.greeting) + character.altGreetings)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val chosenGreeting = if (greetings.isEmpty()) "" else greetings.random()
+            if (chosenGreeting.isNotEmpty()) {
+                insertMessageRow(db, characterId, ROLE_ASSISTANT, chosenGreeting)
             }
             db.setTransactionSuccessful()
             return true
@@ -577,6 +628,11 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         avatar: String,
         author: String,
         lorebook: List<LorebookEntryDraft> = emptyList(),
+        examples: String = "",
+        postHistory: String = "",
+        userName: String = "",
+        userPersona: String = "",
+        altGreetings: List<String> = emptyList(),
     ): Long {
         val db = writableDatabase
         db.beginTransaction()
@@ -590,9 +646,14 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 avatar = avatar,
                 author = author,
                 isBuiltin = false,
+                examples = examples,
+                postHistory = postHistory,
+                userName = userName,
+                userPersona = userPersona,
+                altGreetings = altGreetings,
             )
             lorebook.forEach { entry ->
-                insertLorebookRow(db, id, entry.title, entry.keys, entry.content)
+                insertLorebookRow(db, id, entry)
             }
             if (greeting.isNotBlank()) {
                 insertMessageRow(db, id, ROLE_ASSISTANT, greeting)
@@ -617,6 +678,11 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         avatar: String,
         author: String,
         lorebook: List<LorebookEntryDraft>? = null,
+        examples: String = "",
+        postHistory: String = "",
+        userName: String = "",
+        userPersona: String = "",
+        altGreetings: List<String>? = null,
     ): Boolean {
         val db = writableDatabase
         db.beginTransaction()
@@ -628,6 +694,11 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 put("greeting", greeting)
                 put("avatar", avatar)
                 put("author", author)
+                put("examples", examples)
+                put("post_history", postHistory)
+                put("user_name", userName)
+                put("user_persona", userPersona)
+                if (altGreetings != null) put("alt_greetings", encodeKeys(altGreetings))
             }
             val updated = db.update(
                 "characters",
@@ -638,7 +709,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             if (updated > 0 && lorebook != null) {
                 db.delete("lorebook_entries", "character_id = ?", arrayOf(id.toString()))
                 lorebook.forEach { entry ->
-                    insertLorebookRow(db, id, entry.title, entry.keys, entry.content)
+                    insertLorebookRow(db, id, entry)
                 }
             }
             db.setTransactionSuccessful()
@@ -713,14 +784,19 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         return result
     }
 
-    fun insertLorebookEntry(characterId: Long, title: String, keys: List<String>, content: String): Long =
-        insertLorebookRow(writableDatabase, characterId, title, keys, content)
+    fun insertLorebookEntry(characterId: Long, draft: LorebookEntryDraft): Long =
+        insertLorebookRow(writableDatabase, characterId, draft)
 
-    fun updateLorebookEntry(id: Long, title: String, keys: List<String>, content: String): Boolean {
+    fun updateLorebookEntry(id: Long, draft: LorebookEntryDraft): Boolean {
         val values = ContentValues().apply {
-            put("title", title)
-            put("keys", encodeKeys(keys))
-            put("content", content)
+            put("title", draft.title)
+            put("keys", encodeKeys(draft.keys))
+            put("content", draft.content)
+            put("constant", if (draft.constant) 1 else 0)
+            put("secondary_keys", encodeKeys(draft.secondaryKeys))
+            put("order_index", draft.order.coerceIn(MIN_LOREBOOK_ORDER, MAX_LOREBOOK_ORDER))
+            put("scan_depth", draft.scanDepth.coerceIn(1, MAX_LOREBOOK_SCAN_DEPTH))
+            put("placement", if (draft.placement == PLACEMENT_TAIL) PLACEMENT_TAIL else PLACEMENT_SYSTEM)
         }
         return writableDatabase.update("lorebook_entries", values, "id = ?", arrayOf(id.toString())) > 0
     }
@@ -756,6 +832,11 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         author: String,
         isBuiltin: Boolean,
         createdAt: Long = System.currentTimeMillis(),
+        examples: String = "",
+        postHistory: String = "",
+        userName: String = "",
+        userPersona: String = "",
+        altGreetings: List<String> = emptyList(),
     ): Long {
         val values = ContentValues().apply {
             put("name", name)
@@ -766,6 +847,11 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             put("author", author.ifBlank { BUILT_IN_AUTHOR })
             put("is_builtin", if (isBuiltin) 1 else 0)
             put("created_at", createdAt)
+            put("examples", examples)
+            put("post_history", postHistory)
+            put("user_name", userName)
+            put("user_persona", userPersona)
+            put("alt_greetings", encodeKeys(altGreetings))
         }
         return db.insertOrThrow("characters", null, values)
     }
@@ -773,15 +859,18 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
     private fun insertLorebookRow(
         db: SQLiteDatabase,
         characterId: Long,
-        title: String,
-        keys: List<String>,
-        content: String,
+        draft: LorebookEntryDraft,
     ): Long {
         val values = ContentValues().apply {
             put("character_id", characterId)
-            put("title", title)
-            put("keys", encodeKeys(keys))
-            put("content", content)
+            put("title", draft.title)
+            put("keys", encodeKeys(draft.keys))
+            put("content", draft.content)
+            put("constant", if (draft.constant) 1 else 0)
+            put("secondary_keys", encodeKeys(draft.secondaryKeys))
+            put("order_index", draft.order.coerceIn(MIN_LOREBOOK_ORDER, MAX_LOREBOOK_ORDER))
+            put("scan_depth", draft.scanDepth.coerceIn(1, MAX_LOREBOOK_SCAN_DEPTH))
+            put("placement", if (draft.placement == PLACEMENT_TAIL) PLACEMENT_TAIL else PLACEMENT_SYSTEM)
             put("created_at", System.currentTimeMillis())
         }
         return db.insertOrThrow("lorebook_entries", null, values)
@@ -838,6 +927,11 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         memory = getString(getColumnIndexOrThrow("memory")),
         memoryCovered = getInt(getColumnIndexOrThrow("memory_covered")),
         scene = getString(getColumnIndexOrThrow("scene")),
+        examples = getString(getColumnIndexOrThrow("examples")),
+        postHistory = getString(getColumnIndexOrThrow("post_history")),
+        userName = getString(getColumnIndexOrThrow("user_name")),
+        userPersona = getString(getColumnIndexOrThrow("user_persona")),
+        altGreetings = decodeKeys(getString(getColumnIndexOrThrow("alt_greetings"))),
     )
 
     private fun Cursor.toMessage(): ChatMessage = ChatMessage(
@@ -858,11 +952,16 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         title = getString(getColumnIndexOrThrow("title")),
         keys = decodeKeys(getString(getColumnIndexOrThrow("keys"))),
         content = getString(getColumnIndexOrThrow("content")),
+        constant = getInt(getColumnIndexOrThrow("constant")) == 1,
+        secondaryKeys = decodeKeys(getString(getColumnIndexOrThrow("secondary_keys"))),
+        order = getInt(getColumnIndexOrThrow("order_index")),
+        scanDepth = getInt(getColumnIndexOrThrow("scan_depth")),
+        placement = getString(getColumnIndexOrThrow("placement")).ifBlank { PLACEMENT_SYSTEM },
     )
 
     companion object {
         private const val DB_NAME = "vlife.db"
-        private const val DB_VERSION = 9
+        private const val DB_VERSION = 10
 
         private val CHARACTER_COLUMNS = arrayOf(
             "id",
@@ -879,12 +978,18 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             "memory",
             "memory_covered",
             "scene",
+            "examples",
+            "post_history",
+            "user_name",
+            "user_persona",
+            "alt_greetings",
         )
         private val MESSAGE_COLUMNS = arrayOf(
             "id", "character_id", "role", "content", "created_at", "image_path", "image_file_id", "pinned", "feedback",
         )
         private val LOREBOOK_COLUMNS = arrayOf(
             "id", "character_id", "title", "keys", "content",
+            "constant", "secondary_keys", "order_index", "scan_depth", "placement",
         )
 
     }

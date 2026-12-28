@@ -34,6 +34,11 @@ data class BackupCharacter(
     val scene: String,
     val lorebook: List<LorebookEntryDraft>,
     val messages: List<BackupMessage>,
+    val examples: String = "",
+    val postHistory: String = "",
+    val userName: String = "",
+    val userPersona: String = "",
+    val altGreetings: List<String> = emptyList(),
 )
 
 data class ImportSummary(
@@ -141,6 +146,11 @@ object HistoryBackup {
             characterObj.put("memory", character.memory)
             characterObj.put("memoryCovered", character.memoryCovered)
             characterObj.put("scene", character.scene)
+            characterObj.put("examples", character.examples)
+            characterObj.put("postHistory", character.postHistory)
+            characterObj.put("userName", character.userName)
+            characterObj.put("userPersona", character.userPersona)
+            characterObj.put("altGreetings", JSONArray(character.altGreetings))
 
             val lorebookArray = JSONArray()
             db.getLorebook(character.id).forEach { entry ->
@@ -148,6 +158,11 @@ object HistoryBackup {
                 entryObj.put("title", entry.title)
                 entryObj.put("keys", JSONArray(entry.keys))
                 entryObj.put("content", entry.content)
+                entryObj.put("constant", entry.constant)
+                entryObj.put("secondaryKeys", JSONArray(entry.secondaryKeys))
+                entryObj.put("order", entry.order)
+                entryObj.put("scanDepth", entry.scanDepth)
+                entryObj.put("placement", entry.placement)
                 lorebookArray.put(entryObj)
             }
             characterObj.put("lorebook", lorebookArray)
@@ -207,11 +222,26 @@ object HistoryBackup {
                             if (key.isNotEmpty()) keys.add(key)
                         }
                     }
+                    val secondaryKeys = ArrayList<String>()
+                    entry.optJSONArray("secondaryKeys")?.let { keysArray ->
+                        for (k in 0 until keysArray.length()) {
+                            val key = keysArray.optString(k).trim()
+                            if (key.isNotEmpty()) secondaryKeys.add(key)
+                        }
+                    }
                     lorebook.add(
                         LorebookEntryDraft(
                             title = entry.optString("title").trim().ifEmpty { "Запись ${i + 1}" },
                             keys = keys,
                             content = content,
+                            constant = entry.optBoolean("constant", false),
+                            secondaryKeys = secondaryKeys,
+                            order = entry.optInt("order", DEFAULT_LOREBOOK_ORDER)
+                                .coerceIn(MIN_LOREBOOK_ORDER, MAX_LOREBOOK_ORDER),
+                            scanDepth = entry.optInt("scanDepth", DEFAULT_LOREBOOK_SCAN_DEPTH)
+                                .coerceIn(1, MAX_LOREBOOK_SCAN_DEPTH),
+                            placement = entry.optString("placement").takeIf { it == PLACEMENT_TAIL }
+                                ?: PLACEMENT_SYSTEM,
                         ),
                     )
                 }
@@ -245,8 +275,23 @@ object HistoryBackup {
                     scene = obj.optString("scene"),
                     lorebook = lorebook,
                     messages = messages,
+                    examples = obj.optString("examples"),
+                    postHistory = obj.optString("postHistory"),
+                    userName = obj.optString("userName"),
+                    userPersona = obj.optString("userPersona"),
+                    altGreetings = parseStringArray(obj.optJSONArray("altGreetings")),
                 ),
             )
+        }
+        return result
+    }
+
+    private fun parseStringArray(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        val result = ArrayList<String>()
+        for (i in 0 until array.length()) {
+            val item = array.optString(i).trim()
+            if (item.isNotEmpty()) result.add(item)
         }
         return result
     }

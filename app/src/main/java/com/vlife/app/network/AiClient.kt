@@ -2,6 +2,7 @@ package com.vlife.app.network
 
 import com.vlife.app.data.ChatMessage
 import com.vlife.app.data.ChatResult
+import com.vlife.app.data.PromptParts
 
 /** Ошибка провайдера с понятным пользователю русским текстом. */
 open class AiException(
@@ -18,7 +19,7 @@ interface AiClient {
 
     suspend fun sendMessage(
         apiKey: String,
-        systemPrompt: String,
+        prompt: PromptParts,
         history: List<ChatMessage>,
         model: String? = null,
         maxTokens: Int = 700,

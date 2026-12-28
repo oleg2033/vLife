@@ -18,6 +18,9 @@ object CharacterJson {
     private val AVATAR_FIELDS = listOf("avatar", "emoji", "avatar_emoji", "icon")
     private val AUTHOR_FIELDS = listOf("author", "creator", "creator_name", "owner")
     private val LOREBOOK_FIELDS = listOf("lorebook", "lore_book", "lore", "book", "world_book", "character_book")
+    private val EXAMPLE_FIELDS = listOf("mes_example", "examples", "example_dialogs", "example_messages")
+    private val POST_HISTORY_FIELDS = listOf("post_history_instructions", "post_history", "post_instructions")
+    private val PERSONALITY_FIELDS = listOf("personality")
 
     fun parseCharacter(raw: String): Result<ImportedCharacter> = runCatching {
         val root = parseRoot(raw)
@@ -32,6 +35,10 @@ object CharacterJson {
         }
 
         var description = firstString(obj, DESCRIPTION_FIELDS).trim()
+        val personality = firstString(obj, PERSONALITY_FIELDS).trim()
+        if (personality.isNotEmpty() && !description.contains(personality)) {
+            description = listOf(description, "Характер: $personality").filter { it.isNotBlank() }.joinToString("\n\n")
+        }
         val scenario = obj.optString("scenario").trim()
         if (scenario.isNotEmpty() && !description.contains(scenario)) {
             description = listOf(description, "Сцена: $scenario").filter { it.isNotBlank() }.joinToString("\n\n")
@@ -48,6 +55,13 @@ object CharacterJson {
             .firstNotNullOfOrNull { key -> obj.opt(key)?.takeIf { it != JSONObject.NULL } }
             ?.let { parseEntries(it) }
             .orEmpty()
+        val examples = firstString(obj, EXAMPLE_FIELDS).trim()
+        val postHistory = firstString(obj, POST_HISTORY_FIELDS).trim()
+        val altGreetings = when (val value = obj.opt("alternate_greetings")) {
+            is JSONArray -> parseStringArray(value)
+            is String -> value.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            else -> emptyList()
+        }
 
         ImportedCharacter(
             name = name,
@@ -57,6 +71,9 @@ object CharacterJson {
             avatar = avatar,
             author = author,
             lorebook = lorebook,
+            examples = examples,
+            postHistory = postHistory,
+            altGreetings = altGreetings,
         )
     }
 
@@ -151,16 +168,39 @@ object CharacterJson {
 
     private fun entryFromObject(obj: JSONObject, fallbackTitle: String): LorebookEntryDraft? {
         val content = firstString(obj, listOf("content", "text", "value", "entry", "description", "body")).trim()
-        val keys = parseKeys(obj)
-        if (content.isEmpty() && keys.isEmpty()) return null
-        val title = firstString(obj, listOf("comment", "title", "name")).trim().ifEmpty { fallbackTitle }
+        val keys = parseKeys(obj, listOf("key", "keys", "keywords", "triggers", "trigger"))
         if (content.isEmpty()) return null
-        return LorebookEntryDraft(title = title, keys = keys, content = content)
+        if (obj.has("enabled") && !obj.optBoolean("enabled", true)) return null
+        val title = firstString(obj, listOf("comment", "title", "name")).trim().ifEmpty { fallbackTitle }
+        val secondaryKeys = parseKeys(obj, listOf("secondary_keys", "secondaryKeys"))
+        val extensions = obj.optJSONObject("extensions")
+        val placementValue = obj.opt("placement") as? String
+        val positionValue = obj.opt("position").takeIf { it is Number }?.toString()
+            ?: extensions?.opt("position")?.takeIf { it is Number }?.toString()
+        val placement = when {
+            placementValue == PLACEMENT_TAIL -> PLACEMENT_TAIL
+            positionValue != null && positionValue.toIntOrNull()?.let { it == 4 || it == 5 } == true -> PLACEMENT_TAIL
+            else -> PLACEMENT_SYSTEM
+        }
+        val order = obj.optInt("order", obj.optInt("insertion_order", DEFAULT_LOREBOOK_ORDER))
+            .coerceIn(MIN_LOREBOOK_ORDER, MAX_LOREBOOK_ORDER)
+        val scanDepth = obj.optInt("scan_depth", extensions?.optInt("scan_depth", DEFAULT_LOREBOOK_SCAN_DEPTH) ?: DEFAULT_LOREBOOK_SCAN_DEPTH)
+            .coerceIn(1, MAX_LOREBOOK_SCAN_DEPTH)
+        return LorebookEntryDraft(
+            title = title,
+            keys = keys,
+            content = content,
+            constant = obj.optBoolean("constant", false),
+            secondaryKeys = secondaryKeys,
+            order = order,
+            scanDepth = scanDepth,
+            placement = placement,
+        )
     }
 
-    private fun parseKeys(obj: JSONObject): List<String> {
+    private fun parseKeys(obj: JSONObject, fields: List<String>): List<String> {
         val result = ArrayList<String>()
-        listOf("key", "keys", "keywords", "triggers", "trigger").forEach { field ->
+        fields.forEach { field ->
             val value = obj.opt(field) ?: return@forEach
             when (value) {
                 is JSONArray -> {
@@ -178,6 +218,15 @@ object CharacterJson {
             }
         }
         return result.distinctBy { it.lowercase() }
+    }
+
+    private fun parseStringArray(array: JSONArray): List<String> {
+        val result = ArrayList<String>()
+        for (i in 0 until array.length()) {
+            val item = array.optString(i).trim()
+            if (item.isNotEmpty()) result.add(item)
+        }
+        return result
     }
 
     private fun firstString(obj: JSONObject, fields: List<String>): String {

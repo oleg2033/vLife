@@ -3,8 +3,11 @@ package com.vlife.app.network
 import android.content.Context
 import android.util.Log
 import com.vlife.app.R
+import com.vlife.app.data.ANSWER_TEMPERATURE
 import com.vlife.app.data.ChatMessage
 import com.vlife.app.data.ChatResult
+import com.vlife.app.data.PromptParts
+import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.TokenUsage
 import com.vlife.app.data.memorySummarySystemPrompt
 import com.vlife.app.data.memorySummaryUserPrompt
@@ -93,14 +96,14 @@ class GigaChatClient(context: Context) : AiClient {
      */
     override suspend fun sendMessage(
         apiKey: String,
-        systemPrompt: String,
+        prompt: PromptParts,
         history: List<ChatMessage>,
         model: String?,
         maxTokens: Int,
         baseUrl: String?,
     ): ChatResult = withContext(Dispatchers.IO) {
         val key = requireKey(apiKey)
-        val prepared = buildRequestMessages(systemPrompt, history)
+        val prepared = buildRequestMessages(prompt, history)
         complete(key, prepared.messages, model, maxTokens, hasImage = prepared.hasImage)
     }
 
@@ -110,14 +113,14 @@ class GigaChatClient(context: Context) : AiClient {
      */
     suspend fun sendMessageStream(
         apiKey: String,
-        systemPrompt: String,
+        prompt: PromptParts,
         history: List<ChatMessage>,
         model: String?,
         maxTokens: Int,
         onChunk: (String) -> Unit,
     ): ChatResult = withContext(Dispatchers.IO) {
         val key = requireKey(apiKey)
-        val prepared = buildRequestMessages(systemPrompt, history)
+        val prepared = buildRequestMessages(prompt, history)
         streamComplete(key, prepared.messages, model, maxTokens, prepared.hasImage, onChunk)
     }
 
@@ -548,6 +551,7 @@ class GigaChatClient(context: Context) : AiClient {
             .put("model", model)
             .put("messages", messages)
             .put("stream", true)
+            .put("temperature", ANSWER_TEMPERATURE)
         if (maxTokens > 0) {
             payload.put("max_tokens", maxTokens)
         }
@@ -760,6 +764,7 @@ class GigaChatClient(context: Context) : AiClient {
         val payload = JSONObject()
             .put("model", model)
             .put("messages", messages)
+            .put("temperature", ANSWER_TEMPERATURE)
         if (maxTokens > 0) {
             payload.put("max_tokens", maxTokens)
         }
@@ -776,33 +781,55 @@ class GigaChatClient(context: Context) : AiClient {
 
     private data class PreparedMessages(val messages: JSONArray, val hasImage: Boolean)
 
-    private fun buildRequestMessages(systemPrompt: String, history: List<ChatMessage>): PreparedMessages {
+    private fun buildRequestMessages(prompt: PromptParts, history: List<ChatMessage>): PreparedMessages {
         val messages = JSONArray()
         messages.put(
             JSONObject()
                 .put("role", "system")
-                .put("content", systemPrompt.trim()),
+                .put("content", prompt.system.trim()),
         )
+        // Примеры диалога: пары user/assistant идут перед историей, как few-shot.
+        prompt.examples.forEach { example ->
+            messages.put(
+                JSONObject()
+                    .put("role", example.role)
+                    .put("content", example.content),
+            )
+        }
         val recent = history.takeLast(MAX_HISTORY_MESSAGES)
+        val tail = prompt.tail.trim()
         // Гигачат принимает не больше 10 изображений на запрос: берём самые свежие.
         val attachedIds = recent
             .mapNotNull { it.imageFileId.takeIf { id -> id.isNotBlank() } }
             .takeLast(MAX_IMAGES_PER_REQUEST)
             .toSet()
         var hasImage = false
-        recent.forEach { message ->
+        var tailAttached = false
+        recent.forEachIndexed { index, message ->
+            var content = message.content
+            if (index == recent.lastIndex && tail.isNotEmpty() && message.role == ROLE_USER) {
+                content = (content.trimEnd() + "\n\n" + tail).trim()
+                tailAttached = true
+            }
             val json = JSONObject()
                 .put("role", message.role)
-                .put("content", message.content)
+                .put("content", content)
             val fileId = message.imageFileId.takeIf { it.isNotBlank() && it in attachedIds }
-            if (fileId != null && message.role == "user") {
-                if (message.content.isBlank()) {
+            if (fileId != null && message.role == ROLE_USER) {
+                if (content.isBlank()) {
                     json.put("content", "Посмотри на это изображение.")
                 }
                 json.put("attachments", JSONArray().put(fileId))
                 hasImage = true
             }
             messages.put(json)
+        }
+        if (tail.isNotEmpty() && !tailAttached) {
+            messages.put(
+                JSONObject()
+                    .put("role", "system")
+                    .put("content", tail),
+            )
         }
         return PreparedMessages(messages, hasImage)
     }

@@ -22,6 +22,7 @@ import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.RandomCharacterGenerator
 import com.vlife.app.data.SecureKeyStore
 import com.vlife.app.data.TokenUsage
+import com.vlife.app.data.buildPrompt
 import com.vlife.app.data.systemInstruction
 import com.vlife.app.network.AiClient
 import com.vlife.app.network.AiException
@@ -71,6 +72,8 @@ data class AppUiState(
     val lorebook: List<LorebookEntry> = emptyList(),
     val lorebookCharacterId: Long? = null,
     val maxTokens: Int = GigaChatClient.DEFAULT_MAX_TOKENS,
+    /** Шаг автосводки памяти: сколько новых старых сообщений накапливается до обновления. */
+    val summaryStep: Int = MEMORY_SUMMARY_STEP,
     val lastUsage: TokenUsage? = null,
     /** Персонаж, чей ответ сейчас печатается потоком. */
     val streamingCharacterId: Long? = null,
@@ -108,6 +111,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val savedModel = prefs.getString(KEY_SELECTED_MODEL, null)
             val savedMaxTokens = prefs.getInt(KEY_MAX_TOKENS, GigaChatClient.DEFAULT_MAX_TOKENS)
                 .coerceIn(GigaChatClient.MIN_MAX_TOKENS, GigaChatClient.MAX_MAX_TOKENS)
+            val savedSummaryStep = prefs.getInt(KEY_SUMMARY_STEP, MEMORY_SUMMARY_STEP)
+                .coerceIn(MIN_SUMMARY_STEP, MAX_SUMMARY_STEP)
             val provider = AiProvider.fromId(prefs.getString(KEY_PROVIDER, null))
             val altBaseUrl = prefs.getString(KEY_ALT_BASE_URL, "").orEmpty()
             _uiState.update {
@@ -120,6 +125,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     altModel = prefs.getString(KEY_ALT_MODEL, "").orEmpty(),
                     selectedModel = savedModel,
                     maxTokens = savedMaxTokens,
+                    summaryStep = savedSummaryStep,
                     lastUsage = readLastUsage(),
                     loaded = true,
                 )
@@ -557,6 +563,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         avatar: String,
         author: String,
         lorebook: List<LorebookEntryDraft>? = null,
+        examples: String = "",
+        postHistory: String = "",
+        userName: String = "",
+        userPersona: String = "",
+        altGreetings: List<String>? = null,
         onFinished: (Boolean) -> Unit,
     ) {
         val appContext = getApplication<Application>()
@@ -573,6 +584,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             avatar = if (isPhoto) "" else avatar,
                             author = author.ifBlank { BUILT_IN_AUTHOR },
                             lorebook = lorebook.orEmpty(),
+                            examples = examples,
+                            postHistory = postHistory,
+                            userName = userName,
+                            userPersona = userPersona,
+                            altGreetings = altGreetings.orEmpty(),
                         )
                         if (isPhoto) {
                             val finalPath = AvatarStore.finalize(appContext, avatar, newId)
@@ -595,6 +611,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             avatar = finalAvatar,
                             author = author.ifBlank { BUILT_IN_AUTHOR },
                             lorebook = lorebook,
+                            examples = examples,
+                            postHistory = postHistory,
+                            userName = userName,
+                            userPersona = userPersona,
+                            altGreetings = altGreetings,
                         )
                         if (updated && AvatarStore.isLocalPath(oldAvatar.orEmpty())) {
                             val oldFile = AvatarStore.fileFromPath(oldAvatar.orEmpty())
@@ -946,6 +967,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(maxTokens = clamped) }
     }
 
+    /** Меняет шаг автосводки памяти (сколько новых старых сообщений копить до обновления). */
+    fun selectSummaryStep(step: Int) {
+        val clamped = step.coerceIn(MIN_SUMMARY_STEP, MAX_SUMMARY_STEP)
+        prefs.edit().putInt(KEY_SUMMARY_STEP, clamped).apply()
+        _uiState.update { it.copy(summaryStep = clamped) }
+    }
+
     /**
      * Сохраняет вручную отредактированную память (сводку) диалога.
      */
@@ -1079,18 +1107,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun saveLorebookEntry(
         characterId: Long,
         entryId: Long?,
-        title: String,
-        keys: List<String>,
-        content: String,
+        draft: LorebookEntryDraft,
         onFinished: (Boolean) -> Unit,
     ) {
         viewModelScope.launch {
             val success = try {
                 withContext(Dispatchers.IO) {
                     if (entryId == null) {
-                        db.insertLorebookEntry(characterId, title, keys, content)
+                        db.insertLorebookEntry(characterId, draft)
                     } else {
-                        db.updateLorebookEntry(entryId, title, keys, content)
+                        db.updateLorebookEntry(entryId, draft)
                     }
                     true
                 }
@@ -1131,7 +1157,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val count = try {
                 withContext(Dispatchers.IO) {
                     drafts.forEach { draft ->
-                        db.insertLorebookEntry(characterId, draft.title, draft.keys, draft.content)
+                        db.insertLorebookEntry(characterId, draft)
                     }
                     drafts.size
                 }
@@ -1231,10 +1257,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         if (state.streamingCharacterId == characterId) state.copy(streamingText = text) else state
                     }
                 }
+                val prompt = character.buildPrompt(lorebook, history)
                 val result = if (config.provider == AiProvider.ALTERNATIVE) {
                     openAiClient.sendMessageStream(
                         apiKey = config.apiKey,
-                        systemPrompt = character.systemInstruction(lorebook, history),
+                        prompt = prompt,
                         history = history,
                         model = config.model,
                         maxTokens = _uiState.value.maxTokens,
@@ -1244,7 +1271,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     gigaChatClient.sendMessageStream(
                         apiKey = config.apiKey,
-                        systemPrompt = character.systemInstruction(lorebook, history),
+                        prompt = prompt,
                         history = history,
                         model = config.model,
                         maxTokens = _uiState.value.maxTokens,
@@ -1348,7 +1375,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val current = db.getCharacter(characterId) ?: return@withContext false
                 val messages = db.getMessages(characterId)
                 val oldCount = messages.size - ACTIVE_HISTORY_MESSAGES
-                if (oldCount - current.memoryCovered < MEMORY_SUMMARY_STEP) return@withContext false
+                val step = _uiState.value.summaryStep
+                if (oldCount - current.memoryCovered < step) return@withContext false
                 val chunk = messages.subList(current.memoryCovered, oldCount)
                 val summary = clientFor(config.provider).summarizeMemory(
                     apiKey = config.apiKey,
@@ -1529,8 +1557,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (existing.isNotEmpty()) return existing
 
         val character = db.getCharacter(characterId) ?: return emptyList()
-        if (character.greeting.isNotBlank()) {
-            db.insertMessage(characterId, ROLE_ASSISTANT, character.greeting)
+        val greetings = (listOf(character.greeting) + character.altGreetings)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val chosenGreeting = if (greetings.isEmpty()) "" else greetings.random()
+        if (chosenGreeting.isNotEmpty()) {
+            db.insertMessage(characterId, ROLE_ASSISTANT, chosenGreeting)
         }
         return db.getMessages(characterId)
     }
@@ -1548,6 +1580,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_ALT_BASE_URL = "alt_base_url"
         private const val KEY_ALT_MODEL = "alt_model"
         private const val KEY_MAX_TOKENS = "max_tokens"
+        private const val KEY_SUMMARY_STEP = "summary_step"
+        const val MIN_SUMMARY_STEP = 10
+        const val MAX_SUMMARY_STEP = 60
         private const val KEY_LAST_PROMPT_TOKENS = "last_prompt_tokens"
         private const val KEY_LAST_COMPLETION_TOKENS = "last_completion_tokens"
         private const val KEY_LAST_TOTAL_TOKENS = "last_total_tokens"

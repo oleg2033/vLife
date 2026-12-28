@@ -114,6 +114,7 @@ fun SettingsScreen(
     modelsLoading: Boolean,
     modelsError: String?,
     maxTokens: Int,
+    summaryStep: Int,
     lastUsage: TokenUsage?,
     onBack: () -> Unit,
     onSaveKey: (String, (KeyCheckResult) -> Unit) -> Unit,
@@ -127,6 +128,7 @@ fun SettingsScreen(
     onSelectModel: (String?) -> Unit,
     onRefreshModels: () -> Unit,
     onMaxTokensChange: (Int) -> Unit,
+    onSummaryStepChange: (Int) -> Unit,
     onSaveHistory: ((Boolean, String) -> Unit) -> Unit,
     onLoadHistory: ((Boolean, String) -> Unit) -> Unit,
 ) {
@@ -144,6 +146,7 @@ fun SettingsScreen(
     var showAltModelPicker by rememberSaveable { mutableStateOf(false) }
     var showClearAltKeyConfirm by remember { mutableStateOf(false) }
     var maxTokensDraft by remember(maxTokens) { mutableFloatStateOf(maxTokens.toFloat()) }
+    var summaryStepDraft by remember(summaryStep) { mutableFloatStateOf(summaryStep.toFloat()) }
     var historyBusy by remember { mutableStateOf(false) }
     var showLoadConfirm by remember { mutableStateOf(false) }
     var showClearKeyConfirm by remember { mutableStateOf(false) }
@@ -949,6 +952,51 @@ fun SettingsScreen(
                     )
                     Text(
                         text = "Меньше — короче ответы и меньше расход токенов. Обычно хватает 500–800.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Память диалога",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Шаг автосводки",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${summaryStepDraft.roundToInt()}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = summaryStepDraft,
+                        onValueChange = { value ->
+                            summaryStepDraft = ((value / 10f).roundToInt() * 10).toFloat()
+                                .coerceIn(10f, 60f)
+                        },
+                        onValueChangeFinished = { onSummaryStepChange(summaryStepDraft.roundToInt()) },
+                        valueRange = 10f..60f,
+                        steps = 4,
+                    )
+                    Text(
+                        text = "Через сколько новых старых сообщений обновлять сводку памяти. Меньше — точнее память, больше — реже запросы.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

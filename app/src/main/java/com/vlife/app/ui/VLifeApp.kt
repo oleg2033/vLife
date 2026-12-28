@@ -233,7 +233,8 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     } else {
                         null
                     },
-                    onSave = { name, slogan, description, greeting, avatar, author, importedLorebook, onResult ->
+                    onSave = { name, slogan, description, greeting, avatar, author, examples, postHistory,
+                               userName, userPersona, altGreetings, importedLorebook, onResult ->
                         viewModel.saveCharacter(
                             id = editing?.id,
                             name = name,
@@ -243,6 +244,11 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                             avatar = avatar,
                             author = author,
                             lorebook = importedLorebook,
+                            examples = examples,
+                            postHistory = postHistory,
+                            userName = userName,
+                            userPersona = userPersona,
+                            altGreetings = altGreetings,
                         ) { success ->
                             onResult(success)
                             if (success) {
@@ -289,8 +295,8 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     character = character,
                     entries = entries,
                     onBack = { goBack() },
-                    onSaveEntry = { entryId, title, keys, content, onResult ->
-                        viewModel.saveLorebookEntry(character.id, entryId, title, keys, content) { ok ->
+                    onSaveEntry = { entryId, draft, onResult ->
+                        viewModel.saveLorebookEntry(character.id, entryId, draft) { ok ->
                             onResult(ok)
                         }
                     },
@@ -316,6 +322,7 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             } else {
                 MemoryScreen(
                     character = character,
+                    summaryStep = state.summaryStep,
                     onBack = { goBack() },
                     onSaveMemory = { text, onResult ->
                         viewModel.saveMemory(character.id, text) { ok -> onResult(ok) }
@@ -343,6 +350,7 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             modelsLoading = state.modelsLoading,
             modelsError = state.modelsError,
             maxTokens = state.maxTokens,
+            summaryStep = state.summaryStep,
             lastUsage = state.lastUsage,
             onBack = { goBack() },
             onSaveKey = { key, onResult ->
@@ -362,6 +370,7 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
             onSelectModel = { model -> viewModel.selectModel(model) },
             onRefreshModels = { viewModel.refreshModels() },
             onMaxTokensChange = { tokens -> viewModel.selectMaxTokens(tokens) },
+            onSummaryStepChange = { step -> viewModel.selectSummaryStep(step) },
             onSaveHistory = { callback -> viewModel.saveHistoryToDownloads(callback) },
             onLoadHistory = { callback -> viewModel.loadHistoryFromDownloads(callback) },
         )
