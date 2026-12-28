@@ -9,6 +9,7 @@ import com.vlife.app.data.AiProvider
 import com.vlife.app.data.AppDatabase
 import com.vlife.app.data.AvatarStore
 import com.vlife.app.data.BUILT_IN_AUTHOR
+import com.vlife.app.data.CONTINUE_NOTE
 import com.vlife.app.data.Character
 import com.vlife.app.data.ChatError
 import com.vlife.app.data.ChatImageStore
@@ -17,21 +18,25 @@ import com.vlife.app.data.HistoryBackup
 import com.vlife.app.data.LorebookEntry
 import com.vlife.app.data.LorebookEntryDraft
 import com.vlife.app.data.MEMORY_SUMMARY_STEP
+import com.vlife.app.data.PromptPreview
 import com.vlife.app.data.ROLE_ASSISTANT
 import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.RandomCharacterGenerator
 import com.vlife.app.data.SecureKeyStore
 import com.vlife.app.data.TokenUsage
 import com.vlife.app.data.buildPrompt
+import com.vlife.app.data.buildPromptPreview
 import com.vlife.app.data.systemInstruction
 import com.vlife.app.network.AiClient
 import com.vlife.app.network.AiException
 import com.vlife.app.network.GigaChatClient
+import com.vlife.app.network.GenerationStoppedException
 import com.vlife.app.network.GigaChatException
 import com.vlife.app.network.OpenAiCompatibleClient
 import com.vlife.app.network.drawCommandMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,6 +90,11 @@ data class AppUiState(
     val variantGroupId: Long = -1L,
     val variants: List<String> = emptyList(),
     val variantIndex: Int = 0,
+    /** Предупреждение о ключе или настройках модели на главном экране. */
+    val keyAlert: String? = null,
+    /** Снимок запроса для экрана «Что уходит модели». */
+    val promptPreview: PromptPreview? = null,
+    val promptPreviewCharacterId: Long? = null,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -100,6 +110,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Не даёт двум автосохранениям одновременно писать один и тот же файл. */
     private val backupMutex = Mutex()
+
+    /** Персонажи, для которых пользователь нажал «Остановить ответ». */
+    private val stopRequested: MutableSet<Long> =
+        java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     init {
         viewModelScope.launch {
@@ -131,9 +145,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             if (provider == AiProvider.ALTERNATIVE) {
-                if (altBaseUrl.isNotBlank()) refreshAltModels()
+                if (altBaseUrl.isBlank()) {
+                    _uiState.update { it.copy(keyAlert = KEY_ALERT_ALT_SETUP) }
+                } else {
+                    refreshAltModels()
+                }
             } else if (hasKey) {
                 refreshModels()
+            } else {
+                _uiState.update { it.copy(keyAlert = KEY_ALERT_NO_GIGA) }
             }
         }
     }
@@ -188,6 +208,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val content = text.trim()
         val image = imagePath?.trim().orEmpty()
         if ((content.isEmpty() && image.isEmpty()) || characterId in _uiState.value.sendingIds) return
+        stopRequested.remove(characterId)
 
         viewModelScope.launch {
             _uiState.update {
@@ -220,6 +241,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retry(characterId: Long) {
         if (characterId in _uiState.value.sendingIds) return
+        stopRequested.remove(characterId)
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -236,6 +258,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun regenerate(characterId: Long) {
         if (characterId in _uiState.value.sendingIds) return
+        stopRequested.remove(characterId)
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -264,6 +287,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             requestReply(characterId)
+        }
+    }
+
+    /** Останавливает печатающийся ответ. Напечатанная часть сохраняется в чат. */
+    fun stopGeneration(characterId: Long) {
+        if (characterId in _uiState.value.sendingIds) {
+            stopRequested.add(characterId)
+        }
+    }
+
+    /** Просит модель продолжить последний ответ персонажа с места остановки. */
+    fun continueReply(characterId: Long) {
+        if (characterId in _uiState.value.sendingIds) return
+        stopRequested.remove(characterId)
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    sendingIds = it.sendingIds + characterId,
+                    errors = it.errors - characterId,
+                )
+            }
+            requestReply(characterId, continueMode = true)
         }
     }
 
@@ -479,6 +524,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         hasApiKey = false,
                         availableModels = emptyList(),
                         modelsError = null,
+                        keyAlert = if (it.provider == AiProvider.GIGACHAT) KEY_ALERT_NO_GIGA else it.keyAlert,
                     )
                 }
             }
@@ -853,11 +899,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putString(KEY_PROVIDER, provider.id).apply()
         _uiState.update { it.copy(provider = provider) }
         val state = _uiState.value
-        if (provider == AiProvider.GIGACHAT && state.hasApiKey && state.availableModels.isEmpty()) {
-            refreshModels()
+        when (provider) {
+            AiProvider.GIGACHAT -> when {
+                !state.hasApiKey -> _uiState.update { it.copy(keyAlert = KEY_ALERT_NO_GIGA) }
+                state.availableModels.isEmpty() -> refreshModels()
+                else -> _uiState.update { it.copy(keyAlert = null) }
+            }
+            AiProvider.ALTERNATIVE -> when {
+                state.altBaseUrl.isBlank() -> _uiState.update { it.copy(keyAlert = KEY_ALERT_ALT_SETUP) }
+                state.altModels.isEmpty() -> refreshAltModels()
+                else -> _uiState.update { it.copy(keyAlert = null) }
+            }
         }
-        if (provider == AiProvider.ALTERNATIVE && state.altBaseUrl.isNotBlank() && state.altModels.isEmpty()) {
-            refreshAltModels()
+    }
+
+    /** Сообщение для баннера на главном экране по ошибке подключения к модели. */
+    private fun keyAlertFor(error: AiException): String = when {
+        error.isNetwork -> KEY_ALERT_NETWORK
+        error.needsApiKey -> KEY_ALERT_BAD_KEY
+        else -> error.message ?: KEY_ALERT_GENERIC
+    }
+
+    /** Готовит снимок запроса к модели для экрана «Что уходит модели». */
+    fun loadPromptPreview(characterId: Long) {
+        viewModelScope.launch {
+            val preview = withContext(Dispatchers.IO) {
+                val character = db.getCharacter(characterId) ?: return@withContext null
+                val history = db.getMessages(characterId)
+                val lorebook = db.getLorebook(characterId)
+                character.buildPromptPreview(lorebook, history)
+            }
+            _uiState.update { it.copy(promptPreview = preview, promptPreviewCharacterId = characterId) }
         }
     }
 
@@ -871,6 +943,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         altModelsLoading = false,
                         altModelsError = "Сначала укажите Base URL альтернативного провайдера.",
+                        keyAlert = if (it.provider == AiProvider.ALTERNATIVE) KEY_ALERT_ALT_SETUP else it.keyAlert,
                     )
                 }
                 return@launch
@@ -884,15 +957,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         altModels = models,
                         altModelsLoading = false,
                         altModelsError = null,
+                        keyAlert = if (it.provider == AiProvider.ALTERNATIVE) null else it.keyAlert,
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AiException) {
+                val alert = keyAlertFor(e)
                 _uiState.update {
                     it.copy(
                         altModelsLoading = false,
                         altModelsError = e.message ?: "Не удалось загрузить список моделей.",
+                        keyAlert = if (it.provider == AiProvider.ALTERNATIVE) alert else it.keyAlert,
                     )
                 }
             } catch (_: Exception) {
@@ -900,6 +976,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         altModelsLoading = false,
                         altModelsError = "Не удалось загрузить список моделей. Повторите попытку.",
+                        keyAlert = if (it.provider == AiProvider.ALTERNATIVE) KEY_ALERT_GENERIC else it.keyAlert,
                     )
                 }
             }
@@ -1055,6 +1132,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         modelsLoading = false,
                         modelsError = "Сначала сохраните ключ API в настройках.",
+                        keyAlert = if (it.provider == AiProvider.GIGACHAT) KEY_ALERT_NO_GIGA else it.keyAlert,
                     )
                 }
                 return@launch
@@ -1067,15 +1145,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         availableModels = models,
                         modelsLoading = false,
                         modelsError = null,
+                        keyAlert = if (it.provider == AiProvider.GIGACHAT) null else it.keyAlert,
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AiException) {
+                val alert = keyAlertFor(e)
                 _uiState.update {
                     it.copy(
                         modelsLoading = false,
                         modelsError = e.message ?: "Не удалось загрузить список моделей.",
+                        keyAlert = if (it.provider == AiProvider.GIGACHAT) alert else it.keyAlert,
                     )
                 }
             } catch (_: Exception) {
@@ -1083,6 +1164,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         modelsLoading = false,
                         modelsError = "Не удалось загрузить список моделей. Повторите попытку.",
+                        keyAlert = if (it.provider == AiProvider.GIGACHAT) KEY_ALERT_GENERIC else it.keyAlert,
                     )
                 }
             }
@@ -1178,7 +1260,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun requestReply(characterId: Long) {
+    private suspend fun requestReply(characterId: Long, continueMode: Boolean = false) {
+        val streamed = StringBuilder()
+        var stopped = false
         try {
             val config = resolveConfig()
             if (config.error != null) {
@@ -1237,6 +1321,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     Pair(caption, path)
                 }
+                if (characterId in stopRequested) throw GenerationStoppedException()
                 reply = drawn.first
                 replyImagePath = drawn.second
             } else {
@@ -1249,15 +1334,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { state ->
                     state.copy(streamingCharacterId = characterId, streamingText = "")
                 }
-                val streamed = StringBuilder()
                 val onChunk: (String) -> Unit = { chunk ->
+                    if (characterId in stopRequested) throw GenerationStoppedException()
                     streamed.append(chunk)
                     val text = streamed.toString()
                     _uiState.update { state ->
                         if (state.streamingCharacterId == characterId) state.copy(streamingText = text) else state
                     }
                 }
-                val prompt = character.buildPrompt(lorebook, history)
+                val basePrompt = character.buildPrompt(lorebook, history)
+                val prompt = if (continueMode) {
+                    basePrompt.copy(
+                        tail = listOf(basePrompt.tail.trim(), CONTINUE_NOTE)
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n\n"),
+                    )
+                } else {
+                    basePrompt
+                }
                 val result = if (config.provider == AiProvider.ALTERNATIVE) {
                     openAiClient.sendMessageStream(
                         apiKey = config.apiKey,
@@ -1283,8 +1377,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 replyImagePath = ""
             }
 
+            withContext(Dispatchers.IO) {
+                if (continueMode) {
+                    // Продолжение дописывается в конец последнего ответа персонажа.
+                    val last = db.getMessages(characterId).lastOrNull()
+                    if (last != null && !last.isUser) {
+                        val joined = last.content.trimEnd() + "\n" + reply.trimStart()
+                        db.updateMessageContent(last.id, joined.trim())
+                    } else {
+                        db.insertMessage(characterId, ROLE_ASSISTANT, reply)
+                    }
+                } else {
+                    db.insertMessage(characterId, ROLE_ASSISTANT, reply, imagePath = replyImagePath)
+                }
+            }
             val updatedMessages = withContext(Dispatchers.IO) {
-                db.insertMessage(characterId, ROLE_ASSISTANT, reply, imagePath = replyImagePath)
                 if (_uiState.value.activeCharacterId == characterId) db.getMessages(characterId) else null
             }
 
@@ -1307,8 +1414,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             // Если старых сообщений накопилось много, обновляем память в фоне.
             maybeAutoSummarize(characterId, config)
             autoBackupIfAllowed()
+        } catch (_: GenerationStoppedException) {
+            stopped = true
         } catch (e: CancellationException) {
-            throw e
+            if (characterId !in stopRequested) throw e
+            stopped = true
         } catch (e: AiException) {
             fail(
                 characterId,
@@ -1320,6 +1430,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } catch (_: Exception) {
             fail(characterId, ChatError(GENERIC_ERROR))
         } finally {
+            stopRequested.remove(characterId)
             _uiState.update { state ->
                 if (characterId in state.sendingIds) {
                     state.copy(sendingIds = state.sendingIds - characterId)
@@ -1327,6 +1438,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     state
                 }
             }
+        }
+        if (stopped) {
+            finishStoppedReply(characterId, streamed.toString().trim())
+        }
+    }
+
+    /** Завершает остановленный ответ: сохраняет напечатанную часть в чат. */
+    private suspend fun finishStoppedReply(characterId: Long, partial: String) {
+        withContext(NonCancellable) {
+            val updatedMessages = withContext(Dispatchers.IO) {
+                if (partial.isNotBlank()) {
+                    db.insertMessage(characterId, ROLE_ASSISTANT, partial)
+                }
+                if (_uiState.value.activeCharacterId == characterId) db.getMessages(characterId) else null
+            }
+            _uiState.update { state ->
+                val wasStreaming = state.streamingCharacterId == characterId
+                state.copy(
+                    sendingIds = state.sendingIds - characterId,
+                    errors = state.errors - characterId,
+                    streamingCharacterId = if (wasStreaming) null else state.streamingCharacterId,
+                    streamingText = if (wasStreaming) "" else state.streamingText,
+                    messages = if (updatedMessages != null && state.activeCharacterId == characterId) {
+                        updatedMessages
+                    } else {
+                        state.messages
+                    },
+                )
+            }
+            refreshVariants(characterId)
+            reloadCharacters()
+            autoBackupIfAllowed()
         }
     }
 
@@ -1587,6 +1730,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_LAST_COMPLETION_TOKENS = "last_completion_tokens"
         private const val KEY_LAST_TOTAL_TOKENS = "last_total_tokens"
         private const val GENERIC_ERROR = "Не удалось получить ответ. Повторите попытку."
+        private const val KEY_ALERT_NO_GIGA = "Ключ API не указан. Нажмите, чтобы открыть настройки."
+        private const val KEY_ALERT_BAD_KEY = "Ключ API не подошёл или истёк. Нажмите, чтобы открыть настройки."
+        private const val KEY_ALERT_NETWORK = "Нет связи с моделью. Проверьте интернет."
+        private const val KEY_ALERT_ALT_SETUP = "Альтернативная модель настроена не полностью. Нажмите, чтобы открыть настройки."
+        private const val KEY_ALERT_GENERIC = "Не удалось подключиться к модели. Нажмите, чтобы открыть настройки."
     }
 }
 

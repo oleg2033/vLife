@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -59,6 +60,7 @@ import com.vlife.app.data.AvatarStore
 import com.vlife.app.data.BUILT_IN_AUTHOR
 import com.vlife.app.data.Character
 import com.vlife.app.data.CharacterJson
+import com.vlife.app.data.LorebookEntry
 import com.vlife.app.data.LorebookEntryDraft
 import com.vlife.app.ui.components.CharacterAvatar
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +77,7 @@ private val EmojiChoices = listOf(
 fun CharacterEditScreen(
     character: Character?,
     lorebookCount: Int,
+    lorebookEntries: List<LorebookEntry> = emptyList(),
     onBack: () -> Unit,
     onOpenLorebook: (() -> Unit)?,
     onSave: (
@@ -171,6 +174,35 @@ fun CharacterEditScreen(
                         Toast.LENGTH_LONG,
                     ).show()
                 }
+        }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val current = character ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            val ok = runCatching {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(CharacterJson.exportCharacter(current, lorebookEntries).toByteArray(Charsets.UTF_8))
+                    } ?: error("Нет доступа к файлу")
+                }
+            }.isSuccess
+            Toast.makeText(
+                context,
+                if (ok) "Персонаж сохранён в файл" else "Не удалось сохранить файл",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+    val startExport: () -> Unit = {
+        val current = character
+        if (current != null) {
+            val safeName = current.name.trim()
+                .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
+                .take(40)
+                .ifEmpty { "character" }
+            exportLauncher.launch("character-$safeName.json")
         }
     }
 
@@ -286,6 +318,15 @@ fun CharacterEditScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (isEditing) {
+                IconButton(onClick = startExport) {
+                    Icon(
+                        Icons.Default.Share,
+                        contentDescription = "Экспорт персонажа в JSON",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
             TextButton(onClick = { submit() }, enabled = !saving) {
                 if (saving) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)

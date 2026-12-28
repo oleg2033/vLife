@@ -25,6 +25,7 @@ import com.vlife.app.ui.screens.ChatScreen
 import com.vlife.app.ui.screens.ChatsScreen
 import com.vlife.app.ui.screens.LorebookScreen
 import com.vlife.app.ui.screens.MemoryScreen
+import com.vlife.app.ui.screens.PromptPreviewScreen
 import com.vlife.app.ui.screens.SettingsScreen
 
 private const val ROUTE_HOME = "home"
@@ -33,6 +34,7 @@ private const val ROUTE_CHAT = "chat"
 private const val ROUTE_EDIT = "edit"
 private const val ROUTE_LOREBOOK = "lorebook"
 private const val ROUTE_MEMORY = "memory"
+private const val ROUTE_PROMPT = "prompt"
 private const val ROUTE_SETTINGS = "settings"
 
 @Composable
@@ -97,6 +99,7 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
         ROUTE_HOME -> CharacterListScreen(
             characters = state.characters,
             loaded = state.loaded,
+            keyAlert = state.keyAlert,
             onOpenCharacter = { character -> openCharacter(character.id) },
             onAddCharacter = { openNewCharacter() },
             onEditCharacter = { character ->
@@ -157,6 +160,8 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     modelsLoading = if (useAlternative) state.altModelsLoading else state.modelsLoading,
                     modelsError = if (useAlternative) state.altModelsError else state.modelsError,
                     onSend = { text, imagePath -> viewModel.sendMessage(character.id, text, imagePath) },
+                    onStop = { viewModel.stopGeneration(character.id) },
+                    onContinue = { viewModel.continueReply(character.id) },
                     onRetry = { viewModel.retry(character.id) },
                     onRegenerate = { viewModel.regenerate(character.id) },
                     onNewChat = {
@@ -180,6 +185,10 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                         navigate(ROUTE_LOREBOOK)
                     },
                     onOpenMemory = { navigate(ROUTE_MEMORY) },
+                    onOpenPrompt = {
+                        viewModel.loadPromptPreview(character.id)
+                        navigate(ROUTE_PROMPT)
+                    },
                     onEdit = {
                         selectedId = character.id
                         navigate(ROUTE_EDIT)
@@ -215,14 +224,15 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                 LaunchedEffect(editing?.id) {
                     if (editing != null) viewModel.loadLorebook(editing.id)
                 }
-                val lorebookCount = if (editing != null && state.lorebookCharacterId == editing.id) {
-                    state.lorebook.size
+                val editLorebook = if (editing != null && state.lorebookCharacterId == editing.id) {
+                    state.lorebook
                 } else {
-                    0
+                    emptyList()
                 }
                 CharacterEditScreen(
                     character = editing,
-                    lorebookCount = lorebookCount,
+                    lorebookCount = editLorebook.size,
+                    lorebookEntries = editLorebook,
                     onBack = { goBack() },
                     onOpenLorebook = if (editing != null) {
                         {
@@ -332,6 +342,28 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                             onResult(ok, error)
                         }
                     },
+                )
+            }
+        }
+
+        ROUTE_PROMPT -> {
+            val character = state.characters.firstOrNull { it.id == selectedId }
+            if (character == null) {
+                LaunchedEffect(state.loaded) {
+                    if (state.loaded) resetToHome()
+                }
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                LaunchedEffect(character.id) {
+                    viewModel.loadPromptPreview(character.id)
+                }
+                val preview = if (state.promptPreviewCharacterId == character.id) state.promptPreview else null
+                PromptPreviewScreen(
+                    character = character,
+                    preview = preview,
+                    onBack = { goBack() },
                 )
             }
         }

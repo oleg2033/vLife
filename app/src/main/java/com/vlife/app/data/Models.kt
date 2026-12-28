@@ -45,6 +45,36 @@ fun messagesCountText(count: Int): String {
 /** Сколько последних сообщений диалога уходит в запрос к Гигачат. */
 const val ACTIVE_HISTORY_MESSAGES = 20
 
+/** Предел суммарной длины истории в знаках, которая уходит в запрос. */
+const val MAX_HISTORY_CHARS = 12000
+
+/** Заметка для модели, когда пользователь продолжает оборванный ответ. */
+const val CONTINUE_NOTE =
+    "Продолжи свой последний ответ с того места, где он оборвался. " +
+        "Не повторяй уже написанное и не начинай ответ заново."
+
+/**
+ * Берёт последние сообщения истории (не больше maxMessages) и не больше
+ * maxChars знаков суммарно. Последнее сообщение остаётся всегда, даже если оно
+ * длиннее лимита.
+ */
+fun trimHistory(
+    history: List<ChatMessage>,
+    maxMessages: Int = ACTIVE_HISTORY_MESSAGES,
+    maxChars: Int = MAX_HISTORY_CHARS,
+): List<ChatMessage> {
+    val recent = history.takeLast(maxMessages)
+    val result = ArrayDeque<ChatMessage>()
+    var total = 0
+    for (message in recent.asReversed()) {
+        val length = message.content.length
+        if (result.isNotEmpty() && total + length > maxChars) break
+        result.addFirst(message)
+        total += length
+    }
+    return result.toList()
+}
+
 /** После скольких новых старых сообщений сводка обновляется сама. */
 const val MEMORY_SUMMARY_STEP = 30
 
@@ -387,6 +417,31 @@ fun compactDescription(raw: String): String {
     return base.trimEnd() + "…"
 }
 
+/** Активная запись Lorebook и причина, почему она попала в запрос. */
+data class ActiveLorebookEntry(
+    val entry: LorebookEntry,
+    /** Ключевые слова, которые встретились в последних сообщениях. */
+    val matchedKeys: List<String>,
+    /** Короткая причина на русском: «постоянная запись», «ключи: лес» и т. п. */
+    val reason: String,
+)
+
+/** Снимок того, что уходит модели в следующем запросе. */
+data class PromptPreview(
+    val system: String,
+    val examples: List<PromptMessage>,
+    val history: List<PromptMessage>,
+    val tail: String,
+    val lorebook: List<ActiveLorebookEntry>,
+)
+
+private data class LorebookScore(
+    val entry: LorebookEntry,
+    val score: Int,
+    val matchedKeys: List<String>,
+    val reason: String,
+)
+
 /**
  * Возвращает активные записи Lorebook в порядке важности (World Info).
  * Запись активна, если она постоянная, или в её последних сообщениях
@@ -396,7 +451,16 @@ fun compactDescription(raw: String): String {
 fun activeLorebookEntries(
     lorebook: List<LorebookEntry>,
     history: List<ChatMessage>,
-): List<LorebookEntry> {
+): List<LorebookEntry> = activeLorebookMatches(lorebook, history).map { it.entry }
+
+/**
+ * То же, что [activeLorebookEntries], но с подробностями: какие ключи сработали
+ * и почему запись активна. Нужно для экрана «Что уходит модели».
+ */
+fun activeLorebookMatches(
+    lorebook: List<LorebookEntry>,
+    history: List<ChatMessage>,
+): List<ActiveLorebookEntry> {
     if (lorebook.isEmpty()) return emptyList()
     val lastUser = history.lastOrNull { it.isUser }?.content?.lowercase().orEmpty()
 
@@ -409,39 +473,86 @@ fun activeLorebookEntries(
         val recent = history.takeLast(depth)
         val haystack = recent.joinToString("\n") { it.content }.lowercase()
 
-        val score: Int? = when {
-            entry.constant || (keys.isEmpty() && secondary.isEmpty()) -> 0
-            keys.isEmpty() -> null
-            keys.none { haystack.contains(it) } -> null
-            secondary.isNotEmpty() && secondary.any { !haystack.contains(it) } -> null
+        val matched: List<String>
+        val score: Int
+        val reason: String
+        when {
+            entry.constant || (keys.isEmpty() && secondary.isEmpty()) -> {
+                matched = emptyList()
+                score = 0
+                reason = if (entry.constant) "постоянная запись" else "без ключей — всегда в запросе"
+            }
+            keys.isEmpty() || keys.none { haystack.contains(it) } -> return@mapNotNull null
+            secondary.isNotEmpty() && secondary.any { !haystack.contains(it) } -> return@mapNotNull null
             else -> {
-                val matched = keys.filter { haystack.contains(it) }
-                val inLastUser = matched.count { lastUser.contains(it) }
-                val precision = matched.maxOf { it.length }.coerceAtMost(40)
-                100 + matched.size * 20 + inLastUser * 30 + precision
+                val hit = keys.filter { haystack.contains(it) }
+                val inLastUser = hit.count { lastUser.contains(it) }
+                val precision = hit.maxOf { it.length }.coerceAtMost(40)
+                matched = entry.keys.filter { key -> key.trim().lowercase() in hit } +
+                    entry.secondaryKeys.filter { key -> key.trim().lowercase() in secondary }
+                score = 100 + hit.size * 20 + inLastUser * 30 + precision
+                reason = "ключи: " + matched.joinToString(", ")
             }
         }
-        score?.let { entry to it }
+        LorebookScore(entry, score, matched.distinct(), reason)
     }.sortedWith(
-        compareByDescending<Pair<LorebookEntry, Int>> { it.first.order }
-            .thenByDescending { it.second },
+        compareByDescending<LorebookScore> { it.entry.order }
+            .thenByDescending { it.score },
     )
 
-    val result = ArrayList<LorebookEntry>()
+    val result = ArrayList<ActiveLorebookEntry>()
     var budget = MAX_LOREBOOK_CHARS
-    for ((entry, _) in scored) {
+    for (item in scored) {
+        val entry = item.entry
         val content = entry.content.trim()
         if (content.length <= budget) {
-            result.add(entry)
+            result.add(ActiveLorebookEntry(entry, item.matchedKeys, item.reason))
             budget -= content.length
         } else if (budget >= MIN_LOREBOOK_ENTRY_CHARS) {
-            result.add(entry.copy(content = content.take(budget).trimEnd() + "…"))
+            val cut = entry.copy(content = content.take(budget).trimEnd() + "…")
+            result.add(ActiveLorebookEntry(cut, item.matchedKeys, item.reason))
             break
         } else {
             break
         }
     }
     return result
+}
+
+/**
+ * Собирает тот же запрос, что уйдёт модели: системную инструкцию, примеры,
+ * последние сообщения истории (с лимитом по длине) и конец запроса.
+ */
+fun Character.buildPromptPreview(
+    lorebook: List<LorebookEntry> = emptyList(),
+    history: List<ChatMessage> = emptyList(),
+): PromptPreview {
+    val parts = buildPrompt(lorebook, history)
+    val tail = parts.tail.trim()
+    val trimmed = trimHistory(history)
+    val messages = ArrayList<PromptMessage>()
+    var tailAttached = false
+    trimmed.forEachIndexed { index, message ->
+        var content = message.content.ifBlank {
+            if (message.imagePath.isNotBlank()) "Посмотри на это изображение." else ""
+        }
+        if (index == trimmed.lastIndex && tail.isNotEmpty() && message.isUser && content.isNotBlank()) {
+            content = content.trimEnd() + "\n\n" + tail
+            tailAttached = true
+        }
+        if (content.isBlank()) return@forEachIndexed
+        messages.add(PromptMessage(message.role, content))
+    }
+    if (tail.isNotEmpty() && !tailAttached) {
+        messages.add(PromptMessage("system", tail))
+    }
+    return PromptPreview(
+        system = parts.system.trim(),
+        examples = parts.examples,
+        history = messages,
+        tail = tail,
+        lorebook = activeLorebookMatches(lorebook, history),
+    )
 }
 
 /** Системная инструкция для обновления сводки (памяти) диалога. */

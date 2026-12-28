@@ -7,6 +7,7 @@ import com.vlife.app.data.ANSWER_TEMPERATURE
 import com.vlife.app.data.ChatMessage
 import com.vlife.app.data.ChatResult
 import com.vlife.app.data.PromptParts
+import com.vlife.app.data.trimHistory
 import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.TokenUsage
 import com.vlife.app.data.memorySummarySystemPrompt
@@ -796,7 +797,7 @@ class GigaChatClient(context: Context) : AiClient {
                     .put("content", example.content),
             )
         }
-        val recent = history.takeLast(MAX_HISTORY_MESSAGES)
+        val recent = trimHistory(history)
         val tail = prompt.tail.trim()
         // Гигачат принимает не больше 10 изображений на запрос: берём самые свежие.
         val attachedIds = recent
@@ -1041,7 +1042,6 @@ class GigaChatClient(context: Context) : AiClient {
         private const val MAX_IMAGES_PER_REQUEST = 10
         private const val MAX_IMAGE_BYTES = 15L * 1024L * 1024L
 
-        private const val MAX_HISTORY_MESSAGES = 20
         private const val DEFAULT_IMAGE_MODEL = "GigaChat-2-Max"
         private val IMAGE_MODEL_PREFERENCE = listOf(
             "GigaChat-2-Max",

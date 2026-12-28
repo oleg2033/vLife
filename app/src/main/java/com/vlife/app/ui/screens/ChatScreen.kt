@@ -143,6 +143,8 @@ fun ChatScreen(
     modelsLoading: Boolean,
     modelsError: String?,
     onSend: (String, String?) -> Unit,
+    onStop: () -> Unit,
+    onContinue: () -> Unit,
     onRetry: () -> Unit,
     onRegenerate: () -> Unit,
     onNewChat: () -> Unit,
@@ -151,6 +153,7 @@ fun ChatScreen(
     onRefreshModels: () -> Unit,
     onOpenLorebook: () -> Unit,
     onOpenMemory: () -> Unit,
+    onOpenPrompt: () -> Unit,
     onEdit: () -> Unit,
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
@@ -395,6 +398,7 @@ fun ChatScreen(
                                             onMessageFeedback(message.id, next)
                                         },
                                         onRegenerate = onRegenerate,
+                                        onContinue = if (isLastAssistant && !isSending) onContinue else null,
                                     )
                                 }
                             }
@@ -438,6 +442,7 @@ fun ChatScreen(
                     },
                     isSending = isSending,
                     onSend = sendDraft,
+                    onStop = onStop,
                     onVoice = startVoice,
                     modifier = Modifier.navigationBarsPadding(),
                 )
@@ -479,6 +484,10 @@ fun ChatScreen(
                     onMemory = {
                         panelOpen = false
                         onOpenMemory()
+                    },
+                    onOpenPrompt = {
+                        panelOpen = false
+                        onOpenPrompt()
                     },
                     onCustomize = {
                         panelOpen = false
@@ -739,6 +748,7 @@ private fun CharacterMessage(
     onMenu: () -> Unit,
     onFeedback: (Int) -> Unit,
     onRegenerate: () -> Unit,
+    onContinue: (() -> Unit)?,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -871,6 +881,16 @@ private fun CharacterMessage(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
+                }
+                if (onContinue != null) {
+                    IconButton(onClick = onContinue, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = "Продолжить ответ",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
                 IconButton(onClick = { onFeedback(1) }, modifier = Modifier.size(40.dp)) {
                     Icon(
@@ -1518,10 +1538,12 @@ private fun ChatInputBar(
     onRemoveImage: () -> Unit,
     isSending: Boolean,
     onSend: () -> Unit,
+    onStop: () -> Unit,
     onVoice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val canSend = (draft.isNotBlank() || pendingImage != null) && !isSending
+    val canPressSend = canSend || isSending
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1603,17 +1625,17 @@ private fun ChatInputBar(
                         )
                     }
                     Surface(
-                        onClick = onSend,
-                        enabled = canSend,
+                        onClick = if (isSending) onStop else onSend,
+                        enabled = canPressSend,
                         shape = CircleShape,
-                        color = if (canSend) VLifePalette.SendEnabled else VLifePalette.SendDisabled,
-                        contentColor = if (canSend) VLifePalette.SendEnabledIcon else VLifePalette.SendDisabledIcon,
+                        color = if (canPressSend) VLifePalette.SendEnabled else VLifePalette.SendDisabled,
+                        contentColor = if (canPressSend) VLifePalette.SendEnabledIcon else VLifePalette.SendDisabledIcon,
                         modifier = Modifier.size(42.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "Отправить",
+                                if (isSending) Icons.Default.Close else Icons.AutoMirrored.Filled.Send,
+                                contentDescription = if (isSending) "Остановить ответ" else "Отправить",
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -1679,6 +1701,7 @@ private fun CharacterPanel(
     onHistory: () -> Unit,
     onLorebook: () -> Unit,
     onMemory: () -> Unit,
+    onOpenPrompt: () -> Unit,
     onCustomize: () -> Unit,
     onOpenModel: () -> Unit,
     onScene: () -> Unit,
@@ -1783,6 +1806,7 @@ private fun CharacterPanel(
                 value = if (character.memory.isNotBlank()) "заполнена" else null,
                 onClick = onMemory,
             )
+            PanelRow(icon = R.drawable.ic_prompt, title = "Что уходит модели", value = null, onClick = onOpenPrompt)
             PanelRow(icon = R.drawable.ic_tune, title = "Модель", value = modelLabel(selectedModel), onClick = onOpenModel)
             PanelRow(
                 icon = R.drawable.ic_edit,

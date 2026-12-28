@@ -7,8 +7,11 @@ import com.vlife.app.data.PLACEMENT_TAIL
 import com.vlife.app.data.ROLE_ASSISTANT
 import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.activeLorebookEntries
+import com.vlife.app.data.activeLorebookMatches
 import com.vlife.app.data.buildPrompt
+import com.vlife.app.data.buildPromptPreview
 import com.vlife.app.data.compactDescription
+import com.vlife.app.data.trimHistory
 import com.vlife.app.data.messagesCountText
 import com.vlife.app.data.parseDialogueExamples
 import com.vlife.app.data.systemInstruction
@@ -223,6 +226,60 @@ class ModelsTest {
         assertTrue(prompt.system.contains("Всегда в запросе."))
         assertFalse(prompt.system.contains("Секрет ночи."))
         assertTrue(prompt.tail.contains("Секрет ночи."))
+    }
+
+    @Test
+    fun trimHistoryKeepsRecentWithinLimits() {
+        val history = (1..30).map { index -> userMessage(index.toLong(), "Сообщение номер $index") }
+        val trimmed = trimHistory(history)
+        assertEquals(20, trimmed.size)
+        assertEquals(11L, trimmed.first().id)
+        assertEquals(30L, trimmed.last().id)
+
+        val long = listOf(
+            userMessage(1, "а".repeat(4000)),
+            assistantMessage(2, "б".repeat(4000)),
+            userMessage(3, "короткое"),
+        )
+        assertEquals(listOf(2L, 3L), trimHistory(long, maxMessages = 20, maxChars = 5000).map { it.id })
+        // Последнее сообщение остаётся всегда, даже если лимит меньше его длины.
+        assertEquals(listOf(3L), trimHistory(long, maxMessages = 20, maxChars = 10).map { it.id })
+    }
+
+    @Test
+    fun activeLorebookMatchesExplainReason() {
+        val entries = listOf(
+            LorebookEntry(1, 1, "Постоянная", listOf("опека"), "Всегда.", constant = true),
+            LorebookEntry(2, 1, "Лес", listOf("лес", "тропинка"), "Про лес."),
+        )
+        val matches = activeLorebookMatches(entries, listOf(userMessage(1, "Пойдём в лес, там тропинка")))
+        val forest = matches.first { it.entry.title == "Лес" }
+        assertEquals(listOf("лес", "тропинка"), forest.matchedKeys)
+        assertTrue(forest.reason.startsWith("ключи:"))
+        val always = matches.first { it.entry.title == "Постоянная" }
+        assertEquals("постоянная запись", always.reason)
+    }
+
+    @Test
+    fun promptPreviewShowsTailAndActiveLorebook() {
+        val character = Character(
+            id = 1,
+            name = "Тест",
+            slogan = "",
+            description = "Описание.",
+            greeting = "Привет!",
+            avatar = "✨",
+            author = "vLife",
+            isBuiltin = false,
+            postHistory = "Отвечай кратко.",
+        )
+        val lorebook = listOf(LorebookEntry(1, 1, "Чай", listOf("чай"), "Любит чай."))
+        val history = listOf(userMessage(1, "Хочу чай"))
+        val preview = character.buildPromptPreview(lorebook, history)
+        assertTrue(preview.system.contains("Тест"))
+        assertEquals(1, preview.history.size)
+        assertTrue(preview.history.last().content.contains("Отвечай кратко."))
+        assertEquals("Чай", preview.lorebook.single().entry.title)
     }
 
     private fun userMessage(id: Long, content: String) = ChatMessage(

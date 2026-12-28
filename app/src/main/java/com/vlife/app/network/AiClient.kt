@@ -11,6 +11,11 @@ open class AiException(
     val isNetwork: Boolean = false,
 ) : Exception(message)
 
+/** Пользователь остановил генерацию ответа. */
+class GenerationStoppedException : RuntimeException("Генерация остановлена") {
+    override fun fillInStackTrace(): Throwable = this
+}
+
 /**
  * Общий интерфейс клиента модели. Память, Lorebook, история и лимиты
  * готовятся в одном месте и передаются клиенту Гигачат.

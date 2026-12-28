@@ -62,6 +62,13 @@ object CharacterJson {
             is String -> value.lines().map { it.trim() }.filter { it.isNotEmpty() }
             else -> emptyList()
         }
+        val vlife = obj.optJSONObject("extensions")?.optJSONObject("vlife")
+        val userName = firstString(obj, listOf("user_name", "userName"))
+            .ifEmpty { vlife?.optString("user_name").orEmpty() }
+            .trim()
+        val userPersona = firstString(obj, listOf("user_persona", "userPersona"))
+            .ifEmpty { vlife?.optString("user_persona").orEmpty() }
+            .trim()
 
         ImportedCharacter(
             name = name,
@@ -73,8 +80,63 @@ object CharacterJson {
             lorebook = lorebook,
             examples = examples,
             postHistory = postHistory,
+            userName = userName,
+            userPersona = userPersona,
             altGreetings = altGreetings,
         )
+    }
+
+    /**
+     * Сохраняет карточку персонажа в формате Character Card V2: её можно
+     * импортировать обратно в vLife или открыть в других приложениях.
+     * Lorebook уходит в поле character_book.
+     */
+    fun exportCharacter(character: Character, lorebook: List<LorebookEntry>): String {
+        val data = JSONObject()
+        data.put("name", character.name)
+        data.put("description", character.description)
+        data.put("personality", "")
+        data.put("scenario", character.scene)
+        data.put("first_mes", character.greeting)
+        data.put("mes_example", character.examples)
+        data.put("creator_notes", character.slogan)
+        data.put("system_prompt", "")
+        data.put("post_history_instructions", character.postHistory)
+        data.put("alternate_greetings", JSONArray(character.altGreetings))
+        data.put("tags", JSONArray())
+        data.put("creator", character.author)
+        data.put("character_version", "1.0")
+        data.put("avatar", if (AvatarStore.isLocalPath(character.avatar)) "✨" else character.avatar)
+
+        val book = JSONObject()
+        val entries = JSONArray()
+        lorebook.forEach { entry ->
+            entries.put(
+                JSONObject()
+                    .put("comment", entry.title)
+                    .put("key", JSONArray(entry.keys))
+                    .put("secondary_keys", JSONArray(entry.secondaryKeys))
+                    .put("content", entry.content)
+                    .put("constant", entry.constant)
+                    .put("order", entry.order)
+                    .put("scan_depth", entry.scanDepth)
+                    .put("placement", entry.placement),
+            )
+        }
+        book.put("entries", entries)
+        data.put("character_book", book)
+
+        val vlife = JSONObject()
+        vlife.put("version", 1)
+        vlife.put("user_name", character.userName)
+        vlife.put("user_persona", character.userPersona)
+        data.put("extensions", JSONObject().put("vlife", vlife))
+
+        val root = JSONObject()
+        root.put("spec", "chara_card_v2")
+        root.put("spec_version", "2.0")
+        root.put("data", data)
+        return root.toString(2)
     }
 
     /**

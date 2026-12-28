@@ -5,6 +5,7 @@ import com.vlife.app.data.ANSWER_TEMPERATURE
 import com.vlife.app.data.ChatMessage
 import com.vlife.app.data.ChatResult
 import com.vlife.app.data.PromptParts
+import com.vlife.app.data.trimHistory
 import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.TokenUsage
 import com.vlife.app.data.memorySummarySystemPrompt
@@ -358,7 +359,7 @@ class OpenAiCompatibleClient : AiClient {
                     .put("content", example.content),
             )
         }
-        val recent = history.takeLast(MAX_HISTORY_MESSAGES)
+        val recent = trimHistory(history)
         val tail = prompt.tail.trim()
         var tailAttached = false
         recent.forEachIndexed { index, message ->
@@ -515,7 +516,6 @@ class OpenAiCompatibleClient : AiClient {
 
     companion object {
         private const val LOG_TAG = "vLife"
-        private const val MAX_HISTORY_MESSAGES = 20
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }
