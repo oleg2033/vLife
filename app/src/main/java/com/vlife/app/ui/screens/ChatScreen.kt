@@ -699,7 +699,7 @@ private fun UserMessage(message: ChatMessage, onMenu: () -> Unit) {
         Surface(
             color = VLifePalette.BubbleUser,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
+            shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
             modifier = Modifier
                 .widthIn(max = 300.dp)
                 .combinedClickable(onClick = {}, onLongClick = onMenu),
@@ -782,13 +782,6 @@ private fun CharacterMessage(
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
-                Spacer(Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
                 if (message.pinned) {
                     Spacer(Modifier.width(6.dp))
                     Icon(
@@ -812,7 +805,7 @@ private fun CharacterMessage(
         Surface(
             color = VLifePalette.BubbleAi,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .combinedClickable(onClick = {}, onLongClick = onMenu),
@@ -1661,16 +1654,6 @@ private fun ChatInputBar(
                 )
             }
         }
-        Text(
-            text = "Это ИИ, а не реальный человек. Воспринимайте всё, что он говорит, как вымысел.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
-                .alpha(0.85f),
-        )
     }
 }
 
