@@ -39,6 +39,8 @@ data class BackupCharacter(
     val userName: String = "",
     val userPersona: String = "",
     val altGreetings: List<String> = emptyList(),
+    /** Сколько сообщений уже учтено при автосборе фактов. */
+    val factsCovered: Int = 0,
 )
 
 data class ImportSummary(
@@ -145,6 +147,7 @@ object HistoryBackup {
             characterObj.put("author", character.author)
             characterObj.put("memory", character.memory)
             characterObj.put("memoryCovered", character.memoryCovered)
+            characterObj.put("factsCovered", character.factsCovered)
             characterObj.put("scene", character.scene)
             characterObj.put("examples", character.examples)
             characterObj.put("postHistory", character.postHistory)
@@ -280,6 +283,7 @@ object HistoryBackup {
                     userName = obj.optString("userName"),
                     userPersona = obj.optString("userPersona"),
                     altGreetings = parseStringArray(obj.optJSONArray("altGreetings")),
+                    factsCovered = obj.optInt("factsCovered", 0),
                 ),
             )
         }

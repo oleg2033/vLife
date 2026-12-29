@@ -8,6 +8,8 @@ import com.vlife.app.data.PromptParts
 import com.vlife.app.data.trimHistory
 import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.TokenUsage
+import com.vlife.app.data.factsExtractionSystemPrompt
+import com.vlife.app.data.factsExtractionUserPrompt
 import com.vlife.app.data.memorySummarySystemPrompt
 import com.vlife.app.data.memorySummaryUserPrompt
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +90,30 @@ class OpenAiCompatibleClient : AiClient {
                 .put("content", memorySummaryUserPrompt(existingMemory, messages)),
         )
         complete(url, apiKey.trim(), requestedModel, requestMessages, maxTokens, logLabel = "memory").content
+    }
+
+    override suspend fun extractFacts(
+        apiKey: String,
+        existingMemory: String,
+        messages: List<ChatMessage>,
+        model: String?,
+        maxTokens: Int,
+        baseUrl: String?,
+    ): String = withContext(Dispatchers.IO) {
+        val url = buildEndpoint(baseUrl)
+        val requestedModel = requireModel(model)
+        val requestMessages = JSONArray()
+        requestMessages.put(
+            JSONObject()
+                .put("role", "system")
+                .put("content", factsExtractionSystemPrompt()),
+        )
+        requestMessages.put(
+            JSONObject()
+                .put("role", "user")
+                .put("content", factsExtractionUserPrompt(existingMemory, messages)),
+        )
+        complete(url, apiKey.trim(), requestedModel, requestMessages, maxTokens, logLabel = "facts").content
     }
 
     /**

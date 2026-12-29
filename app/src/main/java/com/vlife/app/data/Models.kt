@@ -78,8 +78,11 @@ fun trimHistory(
 /** После скольких новых старых сообщений сводка обновляется сама. */
 const val MEMORY_SUMMARY_STEP = 30
 
-/** Ограничение длины сводки (знаков), которая подмешивается в системный промпт. */
-const val MAX_MEMORY_CHARS = 1800
+/** После скольких новых сообщений факты из переписки дописываются в память. */
+const val MEMORY_FACTS_STEP = 12
+
+/** Ограничение длины памяти (знаков), которая подмешивается в системный промпт. */
+const val MAX_MEMORY_CHARS = 2400
 
 /** Расход токенов, который провайдер возвращает вместе с ответом. */
 data class TokenUsage(
@@ -106,6 +109,8 @@ data class Character(
     val messageCount: Int = 0,
     val memory: String = "",
     val memoryCovered: Int = 0,
+    /** Сколько последних сообщений уже учтено при автосборе фактов. */
+    val factsCovered: Int = 0,
     /** Начальная сцена чата: место, положение персонажей, время действия. */
     val scene: String = "",
     /** Примеры диалога (mes_example): как персонаж говорит и отвечает. */
@@ -235,6 +240,7 @@ fun Character.systemInstruction(
     }
     builder.append(" Пиши на русском языке, оставайся в образе и не упоминай, что ты ИИ или языковая модель.")
     builder.append(" Речь персонажа бери в кавычки, а описание действий и мыслей пиши без кавычек.")
+    builder.append(" Не пиши реплики, мысли и действия за пользователя: отвечай только за своего персонажа.")
 
     val personaName = userName.trim().ifBlank { "Пользователь" }
     val personaText = applyPlaceholders(userPersona.trim(), this)
@@ -580,6 +586,89 @@ fun memorySummaryUserPrompt(memory: String, messages: List<ChatMessage>): String
     return builder.toString()
 }
 
+/** Системная инструкция для автосбора фактов из переписки в память. */
+fun factsExtractionSystemPrompt(): String =
+    "Ты помогаешь запоминать важное из переписки пользователя с персонажем. " +
+        "Выпиши только новые факты: кто есть кто, отношения, события, договорённости, привычки, " +
+        "важные детали о персонаже, пользователе и других героях. " +
+        "Не повторяй то, что уже есть в памяти, не пиши приветствия, мелочи и пустые слова. " +
+        "Каждый факт — с новой строки, коротко, на русском языке, без нумерации. " +
+        "Если новых важных фактов нет, верни только слово НЕТ."
+
+/** Текст запроса для автосбора фактов с учётом текущей памяти и новых сообщений. */
+fun factsExtractionUserPrompt(memory: String, messages: List<ChatMessage>): String {
+    val builder = StringBuilder()
+    if (memory.isNotBlank()) {
+        builder.append("Уже в памяти:\n").append(memory.trim()).append("\n\n")
+    }
+    builder.append("Новые сообщения диалога:\n")
+    messages.forEach { message ->
+        val speaker = if (message.isUser) "Пользователь" else "Персонаж"
+        builder.append(speaker).append(": ").append(message.content.trim()).append("\n")
+    }
+    builder.append("\nВыпиши только новые важные факты из этих сообщений. Если новых фактов нет, верни НЕТ.")
+    return builder.toString()
+}
+
+/**
+ * Разбирает ответ модели при автосборе фактов: одна строка — один факт.
+ * Убирает маркеры списка, повторы и факты, которые уже есть в памяти.
+ */
+fun parseExtractedFacts(raw: String, existingMemory: String = ""): List<String> {
+    val known = existingMemory.lowercase()
+    val result = LinkedHashSet<String>()
+    raw.lines().forEach { line ->
+        val cleaned = line.trim()
+            .removePrefix("- ")
+            .removePrefix("— ")
+            .removePrefix("– ")
+            .removePrefix("• ")
+            .removePrefix("* ")
+            .trim()
+            .trim('"', '«', '»')
+            .replace(Regex("^\\d+[.)]\\s*"), "")
+            .trim()
+        if (cleaned.length < 3) return@forEach
+        val fact = cleaned.take(MAX_MEMORY_FACT_CHARS).trimEnd()
+        if (fact.isEmpty() || fact.endsWith(":")) return@forEach
+        val lower = fact.lowercase()
+        if (lower == "нет" || lower == "нет." || lower.startsWith("нет новых факт") || lower.startsWith("нет фактов")) {
+            return@forEach
+        }
+        if (known.contains(lower)) return@forEach
+        if (result.any { it.equals(fact, ignoreCase = true) }) return@forEach
+        result.add(fact)
+    }
+    return result.take(MAX_FACTS_PER_RUN)
+}
+
+/** Дописывает новые факты в память. Старые записи сохраняются. */
+fun appendFactsToMemory(memory: String, facts: List<String>): String {
+    if (facts.isEmpty()) return memory
+    val base = memory.trimEnd()
+    val block = facts.joinToString("\n") { "— $it" }
+    val header = "Факты:"
+    val lastHeader = base.lastIndexOf(header)
+    val factsAtEnd = lastHeader >= 0 && !base.substring(lastHeader + header.length).contains("\n\n")
+    val combined = when {
+        base.isEmpty() -> "$header\n$block"
+        factsAtEnd -> "$base\n$block"
+        else -> "$base\n\n$header\n$block"
+    }
+    if (combined.length <= MAX_MEMORY_CHARS) return combined
+    // Если памяти стало слишком много, убираем самые старые строки сверху,
+    // чтобы новые факты остались в памяти.
+    var trimmed = combined
+    while (trimmed.length > MAX_MEMORY_CHARS) {
+        val newline = trimmed.indexOf('\n')
+        if (newline < 0) break
+        trimmed = trimmed.substring(newline + 1)
+    }
+    return trimmed.take(MAX_MEMORY_CHARS)
+}
+
+private const val MAX_FACTS_PER_RUN = 8
+private const val MAX_MEMORY_FACT_CHARS = 220
 private const val MAX_LOREBOOK_CHARS = 8000
 private const val MIN_LOREBOOK_ENTRY_CHARS = 200
 private const val MAX_DESCRIPTION_CHARS = 3000

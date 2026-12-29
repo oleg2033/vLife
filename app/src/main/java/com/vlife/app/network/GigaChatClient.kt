@@ -10,6 +10,8 @@ import com.vlife.app.data.PromptParts
 import com.vlife.app.data.trimHistory
 import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.TokenUsage
+import com.vlife.app.data.factsExtractionSystemPrompt
+import com.vlife.app.data.factsExtractionUserPrompt
 import com.vlife.app.data.memorySummarySystemPrompt
 import com.vlife.app.data.memorySummaryUserPrompt
 import kotlinx.coroutines.Dispatchers
@@ -382,6 +384,30 @@ class GigaChatClient(context: Context) : AiClient {
                 .put("content", memorySummaryUserPrompt(existingMemory, messages)),
         )
         complete(key, requestMessages, model, maxTokens, logLabel = "memory").content
+    }
+
+    /** Автосбор фактов: отдельный короткий запрос, ответ — строки новых фактов. */
+    override suspend fun extractFacts(
+        apiKey: String,
+        existingMemory: String,
+        messages: List<ChatMessage>,
+        model: String?,
+        maxTokens: Int,
+        baseUrl: String?,
+    ): String = withContext(Dispatchers.IO) {
+        val key = requireKey(apiKey)
+        val requestMessages = JSONArray()
+        requestMessages.put(
+            JSONObject()
+                .put("role", "system")
+                .put("content", factsExtractionSystemPrompt()),
+        )
+        requestMessages.put(
+            JSONObject()
+                .put("role", "user")
+                .put("content", factsExtractionUserPrompt(existingMemory, messages)),
+        )
+        complete(key, requestMessages, model, maxTokens, logLabel = "facts").content
     }
 
     private fun requireKey(apiKey: String): String {

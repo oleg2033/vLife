@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.vlife.app.data.ACTIVE_HISTORY_MESSAGES
 import com.vlife.app.data.Character
+import com.vlife.app.data.MEMORY_FACTS_STEP
 import com.vlife.app.data.MEMORY_SUMMARY_STEP
 import com.vlife.app.ui.components.CharacterAvatar
 
@@ -244,6 +245,8 @@ fun MemoryScreen(
             Text(
                 text = "Сводка обновляется сама, когда за пределами последних " +
                     "$ACTIVE_HISTORY_MESSAGES сообщений накапливается $summaryStep новых. " +
+                    "А раз в $MEMORY_FACTS_STEP новых сообщений модель отдельным коротким запросом " +
+                    "выписывает в память новые факты из переписки. " +
                     "Ручные правки при этом сохраняются и учитываются при следующем обновлении.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

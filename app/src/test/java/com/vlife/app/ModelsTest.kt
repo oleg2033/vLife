@@ -8,12 +8,14 @@ import com.vlife.app.data.ROLE_ASSISTANT
 import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.activeLorebookEntries
 import com.vlife.app.data.activeLorebookMatches
+import com.vlife.app.data.appendFactsToMemory
 import com.vlife.app.data.buildPrompt
 import com.vlife.app.data.buildPromptPreview
 import com.vlife.app.data.compactDescription
 import com.vlife.app.data.trimHistory
 import com.vlife.app.data.messagesCountText
 import com.vlife.app.data.parseDialogueExamples
+import com.vlife.app.data.parseExtractedFacts
 import com.vlife.app.data.systemInstruction
 import com.vlife.app.network.drawCommandMode
 import org.junit.Assert.assertEquals
@@ -86,6 +88,43 @@ class ModelsTest {
         assertTrue(prompt.contains("Пользователь любит чай."))
         assertTrue(prompt.contains("Персонаж заваривает крепкий чай."))
         assertTrue(prompt.contains("Пиши на русском языке"))
+    }
+
+    @Test
+    fun systemInstructionForbidsSpeakingForUser() {
+        val character = Character(
+            id = 1,
+            name = "Тест",
+            slogan = "",
+            description = "Описание.",
+            greeting = "Привет!",
+            avatar = "✨",
+            author = "vLife",
+            isBuiltin = false,
+        )
+        val prompt = character.systemInstruction()
+        assertTrue(prompt.contains("Не пиши реплики, мысли и действия за пользователя"))
+    }
+
+    @Test
+    fun extractedFactsFilterNoiseAndDuplicates() {
+        val raw = "Факты:\n- Пользователь любит чай.\n2) У персонажа есть сестра Аня.\n— Пользователь любит чай.\nНЕТ\n- \n"
+        val facts = parseExtractedFacts(raw, "Пользователь любит чай.")
+        assertEquals(listOf("У персонажа есть сестра Аня."), facts)
+    }
+
+    @Test
+    fun appendFactsToMemoryAddsSectionAndKeepsOldMemory() {
+        val memory = "Отношения: друзья."
+        val once = appendFactsToMemory(memory, listOf("Живёт у озера."))
+        assertTrue(once.contains("Отношения: друзья."))
+        assertTrue(once.contains("Факты:"))
+        assertTrue(once.contains("— Живёт у озера."))
+        val twice = appendFactsToMemory(once, listOf("Любит рыбалку."))
+        assertEquals(1, Regex("Факты:").findAll(twice).count())
+        assertTrue(twice.contains("— Живёт у озера."))
+        assertTrue(twice.contains("— Любит рыбалку."))
+        assertEquals(memory, appendFactsToMemory(memory, emptyList()))
     }
 
     @Test

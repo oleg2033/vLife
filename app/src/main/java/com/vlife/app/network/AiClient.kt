@@ -39,4 +39,14 @@ interface AiClient {
         maxTokens: Int = 600,
         baseUrl: String? = null,
     ): String
+
+    /** Дешёвый отдельный запрос: выписывает новые факты из сообщений в память. */
+    suspend fun extractFacts(
+        apiKey: String,
+        existingMemory: String,
+        messages: List<ChatMessage>,
+        model: String? = null,
+        maxTokens: Int = 250,
+        baseUrl: String? = null,
+    ): String
 }

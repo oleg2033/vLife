@@ -33,6 +33,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 created_at INTEGER NOT NULL,
                 memory TEXT NOT NULL DEFAULT '',
                 memory_covered INTEGER NOT NULL DEFAULT 0,
+                facts_covered INTEGER NOT NULL DEFAULT 0,
                 scene TEXT NOT NULL DEFAULT '',
                 examples TEXT NOT NULL DEFAULT '',
                 post_history TEXT NOT NULL DEFAULT '',
@@ -125,6 +126,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             addColumnIfMissing(db, "lorebook_entries", "order_index", "INTEGER NOT NULL DEFAULT $DEFAULT_LOREBOOK_ORDER")
             addColumnIfMissing(db, "lorebook_entries", "scan_depth", "INTEGER NOT NULL DEFAULT $DEFAULT_LOREBOOK_SCAN_DEPTH")
             addColumnIfMissing(db, "lorebook_entries", "placement", "TEXT NOT NULL DEFAULT '$PLACEMENT_SYSTEM'")
+        }
+        if (oldVersion < 11) {
+            addColumnIfMissing(db, "characters", "facts_covered", "INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -453,6 +457,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             val memoryValues = ContentValues().apply {
                 put("memory", "")
                 put("memory_covered", 0)
+                put("facts_covered", 0)
                 put("scene", "")
             }
             db.update("characters", memoryValues, "id = ?", arrayOf(characterId.toString()))
@@ -492,6 +497,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     put("author", author)
                     put("memory", data.memory)
                     put("memory_covered", data.memoryCovered.coerceAtLeast(0))
+                    put("facts_covered", data.factsCovered.coerceAtLeast(0))
                     put("scene", data.scene)
                     put("examples", data.examples)
                     put("post_history", data.postHistory)
@@ -525,6 +531,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 val values = ContentValues().apply {
                     put("memory", data.memory)
                     put("memory_covered", data.memoryCovered.coerceAtLeast(0))
+                    put("facts_covered", data.factsCovered.coerceAtLeast(0))
                     put("scene", data.scene)
                 }
                 db.update("characters", values, "id = ?", arrayOf(id.toString()))
@@ -569,6 +576,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             val memoryValues = ContentValues().apply {
                 put("memory", "")
                 put("memory_covered", 0)
+                put("facts_covered", 0)
                 put("scene", "")
             }
             db.update("characters", memoryValues, "id = ?", arrayOf(characterId.toString()))
@@ -756,12 +764,18 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
 
     /**
      * Сохраняет сводку (память) диалога. Если передан covered, отмечает,
-     * сколько сообщений уже учтено в сводке.
+     * сколько сообщений уже учтено в сводке; factsCovered — в автосборе фактов.
      */
-    fun updateMemory(characterId: Long, memory: String, covered: Int? = null): Boolean {
+    fun updateMemory(
+        characterId: Long,
+        memory: String,
+        covered: Int? = null,
+        factsCovered: Int? = null,
+    ): Boolean {
         val values = ContentValues().apply {
             put("memory", memory)
             if (covered != null) put("memory_covered", covered)
+            if (factsCovered != null) put("facts_covered", factsCovered)
         }
         return writableDatabase.update("characters", values, "id = ?", arrayOf(characterId.toString())) > 0
     }
@@ -926,6 +940,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         messageCount = getInt(getColumnIndexOrThrow("message_count")),
         memory = getString(getColumnIndexOrThrow("memory")),
         memoryCovered = getInt(getColumnIndexOrThrow("memory_covered")),
+        factsCovered = getInt(getColumnIndexOrThrow("facts_covered")),
         scene = getString(getColumnIndexOrThrow("scene")),
         examples = getString(getColumnIndexOrThrow("examples")),
         postHistory = getString(getColumnIndexOrThrow("post_history")),
@@ -961,7 +976,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
 
     companion object {
         private const val DB_NAME = "vlife.db"
-        private const val DB_VERSION = 10
+        private const val DB_VERSION = 11
 
         private val CHARACTER_COLUMNS = arrayOf(
             "id",
@@ -977,6 +992,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             "(SELECT COUNT(*) FROM messages m WHERE m.character_id = characters.id) AS message_count",
             "memory",
             "memory_covered",
+            "facts_covered",
             "scene",
             "examples",
             "post_history",

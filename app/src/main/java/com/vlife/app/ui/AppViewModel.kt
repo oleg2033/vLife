@@ -17,6 +17,7 @@ import com.vlife.app.data.ChatMessage
 import com.vlife.app.data.HistoryBackup
 import com.vlife.app.data.LorebookEntry
 import com.vlife.app.data.LorebookEntryDraft
+import com.vlife.app.data.MEMORY_FACTS_STEP
 import com.vlife.app.data.MEMORY_SUMMARY_STEP
 import com.vlife.app.data.PromptPreview
 import com.vlife.app.data.ROLE_ASSISTANT
@@ -24,8 +25,10 @@ import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.RandomCharacterGenerator
 import com.vlife.app.data.SecureKeyStore
 import com.vlife.app.data.TokenUsage
+import com.vlife.app.data.appendFactsToMemory
 import com.vlife.app.data.buildPrompt
 import com.vlife.app.data.buildPromptPreview
+import com.vlife.app.data.parseExtractedFacts
 import com.vlife.app.data.systemInstruction
 import com.vlife.app.network.AiClient
 import com.vlife.app.network.AiException
@@ -1413,6 +1416,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             reloadCharacters()
             // Если старых сообщений накопилось много, обновляем память в фоне.
             maybeAutoSummarize(characterId, config)
+            // Раз в несколько сообщений выписываем новые факты в память.
+            maybeExtractFacts(characterId, config)
             autoBackupIfAllowed()
         } catch (_: GenerationStoppedException) {
             stopped = true
@@ -1536,6 +1541,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             throw e
         } catch (_: Exception) {
             // Тихая ошибка: повторим позже.
+        }
+    }
+
+    /**
+     * Раз в MEMORY_FACTS_STEP новых сообщений выписывает факты из переписки
+     * отдельным коротким запросом и дописывает их в память. Ошибки здесь
+     * не показываются: попробуем при следующем ответе.
+     */
+    private suspend fun maybeExtractFacts(characterId: Long, config: ApiConfig) {
+        try {
+            val updated = withContext(Dispatchers.IO) {
+                val current = db.getCharacter(characterId) ?: return@withContext false
+                val messages = db.getMessages(characterId)
+                val covered = current.factsCovered.coerceAtLeast(0).coerceAtMost(messages.size)
+                if (messages.size - covered < MEMORY_FACTS_STEP) return@withContext false
+                val chunk = messages.subList(covered, messages.size)
+                val raw = clientFor(config.provider).extractFacts(
+                    apiKey = config.apiKey,
+                    existingMemory = current.memory,
+                    messages = chunk,
+                    model = config.model,
+                    baseUrl = config.baseUrl,
+                )
+                val facts = parseExtractedFacts(raw, current.memory)
+                val memory = appendFactsToMemory(current.memory, facts)
+                db.updateMemory(characterId, memory, factsCovered = messages.size)
+                true
+            }
+            if (updated) reloadCharacters()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Тихая ошибка: попробуем позже.
         }
     }
 
