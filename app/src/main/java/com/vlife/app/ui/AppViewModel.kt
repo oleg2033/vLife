@@ -12,6 +12,12 @@ import com.vlife.app.data.BUILT_IN_AUTHOR
 import com.vlife.app.data.CONTINUE_NOTE
 import com.vlife.app.data.Character
 import com.vlife.app.data.ChatError
+import com.vlife.app.data.GuestCommand
+import com.vlife.app.data.appendFactsToMemory
+import com.vlife.app.data.compactDescription
+import com.vlife.app.data.findGuestCharacter
+import com.vlife.app.data.parseGuestCommand
+import com.vlife.app.data.splitGuestReply
 import com.vlife.app.data.ChatImageStore
 import com.vlife.app.data.ChatMessage
 import com.vlife.app.data.HistoryBackup
@@ -25,7 +31,6 @@ import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.RandomCharacterGenerator
 import com.vlife.app.data.SecureKeyStore
 import com.vlife.app.data.TokenUsage
-import com.vlife.app.data.appendFactsToMemory
 import com.vlife.app.data.buildPrompt
 import com.vlife.app.data.buildPromptPreview
 import com.vlife.app.data.parseExtractedFacts
@@ -221,6 +226,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
+            val guestCommand = if (image.isEmpty()) parseGuestCommand(content) else null
+            if (guestCommand != null) {
+                handleGuestCommand(characterId, content, guestCommand)
+                return@launch
+            }
+
             val insertedId = try {
                 withContext(Dispatchers.IO) {
                     db.insertMessage(characterId, ROLE_USER, content, imagePath = image)
@@ -240,6 +251,77 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             reloadCharacters()
             requestReply(characterId)
         }
+    }
+
+    /**
+     * Выполняет OOC-команду гостя: подключает существующего персонажа
+     * или убирает гостя из сцены. В чат добавляется короткое подтверждение.
+     */
+    private suspend fun handleGuestCommand(characterId: Long, text: String, command: GuestCommand) {
+        val notice = try {
+            withContext(Dispatchers.IO) {
+                db.insertMessage(characterId, ROLE_USER, text)
+                val current = db.getCharacter(characterId)
+                val message = if (current == null) {
+                    "Персонаж не найден."
+                } else when (command) {
+                    is GuestCommand.Connect -> {
+                        val guest = findGuestCharacter(db.getCharacters(), command.name, excludeId = characterId)
+                        if (guest == null) {
+                            "Персонаж «${command.name.trim()}» не найден. Проверьте имя на главном экране."
+                        } else {
+                            val description = listOf(guest.slogan.trim(), compactDescription(guest.description))
+                                .filter { it.isNotBlank() }
+                                .joinToString(" ")
+                            val saved = db.updateGuest(
+                                characterId = characterId,
+                                guestName = guest.name,
+                                guestAliases = emptyList(),
+                                guestDescription = description,
+                            )
+                            if (saved) {
+                                "Гость ${guest.name} подключён к сцене. Теперь он может отвечать в чате."
+                            } else {
+                                "Не удалось подключить гостя. Повторите попытку."
+                            }
+                        }
+                    }
+                    GuestCommand.Disconnect -> {
+                        val oldName = current.guestName.trim()
+                        val saved = db.updateGuest(
+                            characterId = characterId,
+                            guestName = "",
+                            guestAliases = emptyList(),
+                            guestDescription = "",
+                        )
+                        when {
+                            !saved -> "Не удалось отключить гостя. Повторите попытку."
+                            oldName.isNotEmpty() -> "Гость $oldName отключён от сцены."
+                            else -> "В сцене нет гостя."
+                        }
+                    }
+                }
+                db.insertMessage(characterId, ROLE_ASSISTANT, message)
+                message
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        _uiState.update { state ->
+            state.copy(
+                sendingIds = state.sendingIds - characterId,
+                errors = if (notice == null) state.errors else state.errors - characterId,
+            )
+        }
+        if (notice == null) {
+            fail(characterId, ChatError("Не удалось выполнить команду. Повторите попытку."))
+            return
+        }
+        refreshMessagesIfActive(characterId)
+        reloadCharacters()
+        autoBackupIfAllowed()
     }
 
     fun retry(characterId: Long) {
@@ -1400,7 +1482,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         db.insertMessage(characterId, ROLE_ASSISTANT, reply)
                     }
                 } else {
-                    db.insertMessage(characterId, ROLE_ASSISTANT, reply, imagePath = replyImagePath)
+                    val segments = splitGuestReply(reply, character)
+                    if (segments.isEmpty()) {
+                        db.insertMessage(characterId, ROLE_ASSISTANT, reply, imagePath = replyImagePath)
+                    } else {
+                        segments.forEachIndexed { index, segment ->
+                            db.insertMessage(
+                                characterId,
+                                ROLE_ASSISTANT,
+                                segment.content,
+                                imagePath = if (index == 0) replyImagePath else "",
+                            )
+                        }
+                    }
                 }
             }
             val updatedMessages = withContext(Dispatchers.IO) {

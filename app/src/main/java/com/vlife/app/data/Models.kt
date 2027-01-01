@@ -306,17 +306,49 @@ fun Character.systemInstruction(
         }
         builder.append(
             " Гость — второй персонаж сцены, а не главный герой. " +
-                "Он отвечает коротко, 1–2 предложения, и пишет свою реплику с пометкой «$guest:» в начале, отдельной строкой. " +
-                "Говори за гостя только тогда, когда пользователь обращается к нему по имени или когда этого требует сцена. " +
-                "Не перебивай основного персонажа: сначала идёт ответ $mainName, а реплика гостя — после него. " +
+                "Персонажи говорят по очереди: сначала отвечает $mainName, потом гость, потом пользователь. " +
+                "Не смешивай реплики двух персонажей в одном абзаце: у каждого персонажа своя реплика. " +
+                "Гость отвечает коротко, 1–2 предложения, и пишет свою реплику с пометкой «$guest:» в начале отдельной строки. " +
+                "Говори за гостя только тогда, когда пользователь обращается к нему по имени, когда этого требует сцена или когда пользователь попросил об этом в OOC. " +
+                "Если пользователь обращается к $mainName, отвечает $mainName, а гость не вмешивается без повода. " +
                 "Не меняй пол, имя и роль пользователя: он тот, кто указан в разделе «Твой собеседник»."
         )
-        if (guestAddressed(this, history)) {
-            builder.append("\n\nСейчас пользователь обращается к гостю $guest. ")
-            builder.append("Добавь его короткий ответ (1–2 предложения) с пометкой «$guest:».")
+        when (replySpeaker(this, history)) {
+            SceneSpeaker.GUEST -> {
+                builder.append("\n\nСейчас пользователь обращается к гостю $guest. ")
+                builder.append("Ответь только за гостя: одна короткая реплика (1–2 предложения) с пометкой «$guest:». ")
+                builder.append("Не пиши реплику за $mainName.")
+            }
+            SceneSpeaker.MAIN -> {
+                builder.append("\n\nСейчас отвечает $mainName. ")
+                builder.append("Ответь за $mainName и не пиши реплики за гостя $guest, если этого не требует сцена.")
+            }
+            SceneSpeaker.BOTH -> {
+                builder.append("\n\nСейчас пользователь обращается к гостю $guest и к $mainName. ")
+                builder.append("Сначала ответь за $mainName, потом отдельной строкой коротко за гостя $guest с пометкой «$guest:».")
+            }
         }
     }
     return builder.toString()
+}
+
+/** Кто отвечает в сцене на последнее сообщение пользователя. */
+enum class SceneSpeaker { MAIN, GUEST, BOTH }
+
+/**
+ * Определяет, к кому обращается пользователь: к основному персонажу,
+ * к гостю или к обоим. Если имя не названо — отвечает основной персонаж.
+ */
+fun replySpeaker(character: Character, history: List<ChatMessage>): SceneSpeaker {
+    if (character.guestName.isBlank()) return SceneSpeaker.MAIN
+    val lastUser = history.lastOrNull { it.isUser }?.content ?: return SceneSpeaker.MAIN
+    val guest = guestAddressed(character, history)
+    val main = nameAddressed(character.name, lastUser)
+    return when {
+        guest && main -> SceneSpeaker.BOTH
+        guest -> SceneSpeaker.GUEST
+        else -> SceneSpeaker.MAIN
+    }
 }
 
 /**
@@ -324,20 +356,175 @@ fun Character.systemInstruction(
  * Учитывает падежи («Артёма», «Тёме») и другие имена гостя.
  */
 fun guestAddressed(character: Character, history: List<ChatMessage>): Boolean {
-    val guest = character.guestName.trim().lowercase()
+    val guest = character.guestName.trim()
     if (guest.isEmpty()) return false
-    val lastUser = history.lastOrNull { it.isUser }?.content?.lowercase() ?: return false
-    val names = (listOf(guest) + character.guestAliases.map { it.trim().lowercase() })
+    val lastUser = history.lastOrNull { it.isUser }?.content ?: return false
+    val names = (listOf(guest) + character.guestAliases)
+        .map { it.trim() }
         .filter { it.isNotEmpty() }
         .distinct()
-    val words = Regex("[a-zа-яё]+").findAll(lastUser).map { it.value }.toList()
-    return names.any { name ->
-        val stem = name.trimEnd('а', 'я', 'ь', 'й', 'е', 'и', 'о', 'у', 'ы', 'ю', 'ё').ifEmpty { name }
-        words.any { word ->
-            word == name ||
-                (stem.length >= 2 && word.startsWith(stem) && word.substring(stem.length) in GUEST_NAME_ENDINGS)
+    return names.any { nameAddressed(it, lastUser) }
+}
+
+/** Встречается ли имя в тексте с учётом русских падежей и обращений. */
+private fun nameAddressed(name: String, text: String): Boolean {
+    val lowerName = name.trim().lowercase()
+    if (lowerName.isEmpty()) return false
+    val words = Regex("[a-zа-яё]+").findAll(text.lowercase()).map { it.value }.toList()
+    val stem = lowerName.trimEnd('а', 'я', 'ь', 'й', 'е', 'и', 'о', 'у', 'ы', 'ю', 'ё')
+        .ifEmpty { lowerName }
+    return words.any { word ->
+        word == lowerName ||
+            (stem.length >= 2 && word.startsWith(stem) && word.substring(stem.length) in GUEST_NAME_ENDINGS)
+    }
+}
+
+/** OOC-команда управления гостем сцены. */
+sealed interface GuestCommand {
+    /** Подключить к сцене уже существующего персонажа с указанным именем. */
+    data class Connect(val name: String) : GuestCommand
+
+    /** Убрать гостя из сцены. */
+    data object Disconnect : GuestCommand
+}
+
+private val OOC_DOUBLE_REGEX =
+    Regex("^\\s*\\(\\(\\s*ooc\\s*[:：]\\s*(.+?)\\s*\\)\\)\\s*$", RegexOption.IGNORE_CASE)
+private val OOC_SINGLE_REGEX =
+    Regex("^\\s*\\(\\s*ooc\\s*[:：]\\s*(.+?)\\s*\\)\\s*$", RegexOption.IGNORE_CASE)
+
+/**
+ * Разбирает OOC-команду гостя в сообщении пользователя:
+ * «((OOC: подключить гостя Артемий))», «((OOC: guest Артемий))»,
+ * «((OOC: отключить гостя))». Возвращает null, если это не команда.
+ */
+fun parseGuestCommand(text: String): GuestCommand? {
+    val raw = text.trim()
+    val match = OOC_DOUBLE_REGEX.matchEntire(raw)
+        ?: OOC_SINGLE_REGEX.matchEntire(raw)
+        ?: return null
+    val body = match.groupValues[1].trim().trim('"', '«', '»').trim()
+    if (body.isEmpty()) return null
+    val lower = body.lowercase()
+    val disconnectPrefixes = listOf(
+        "отключить гостя", "отключи гостя", "отключить гостей",
+        "убрать гостя", "убери гостя", "удалить гостя", "удали гостя", "выключить гостя",
+        "disconnect guest", "remove guest", "guest off", "guest remove",
+    )
+    if (disconnectPrefixes.any { lower == it || lower.startsWith("$it ") || lower.startsWith("$it,") }) {
+        return GuestCommand.Disconnect
+    }
+    val connectPrefixes = listOf(
+        "подключить гостя", "подключи гостя", "подключить гостей",
+        "добавить гостя", "добавь гостя", "позвать гостя", "позови гостя",
+        "пригласить гостя", "пригласи гостя",
+        "connect guest", "add guest", "invite guest", "guest add",
+    )
+    var rest: String? = null
+    for (prefix in connectPrefixes) {
+        if (lower == prefix || lower.startsWith("$prefix ") || lower.startsWith("$prefix,")) {
+            rest = body.substring(prefix.length)
+            break
         }
     }
+    if (rest == null && lower.startsWith("guest ")) {
+        rest = body.substring("guest".length)
+    }
+    if (rest == null) return null
+    var name = rest.trimStart(' ', ':', '：', '-', '—', ',', '.').trim()
+    if (name.startsWith("по имени ", ignoreCase = true)) name = name.substring("по имени ".length).trim()
+    name = name
+        .replace(Regex("(?i)\\s+(в|к|во)\\s+(сцену|сцене|сцены|чат|диалог|игру).*$"), "")
+        .trim()
+        .trim('"', '«', '»')
+        .trim()
+    return if (name.isEmpty()) null else GuestCommand.Connect(name)
+}
+
+/**
+ * Находит среди персонажей пользователя того, кого назвал пользователь.
+ * Учитывает падежи («Артемия») и не берёт персонажа, в чате с которым идёт сцена.
+ */
+fun findGuestCharacter(characters: List<Character>, query: String, excludeId: Long): Character? {
+    val q = query.trim()
+    if (q.isEmpty()) return null
+    val candidates = characters.filter { it.id != excludeId }
+    val lower = q.lowercase()
+    candidates.firstOrNull { it.name.trim().lowercase() == lower }?.let { return it }
+    return candidates.firstOrNull { nameAddressed(it.name, q) }
+}
+
+/** Часть ответа модели от имени одного персонажа. */
+data class ReplySegment(val isGuest: Boolean, val content: String)
+
+/**
+ * Делит ответ модели на реплики персонажей: основного персонажа и гостя.
+ * Строка, которая начинается с имени гостя, открывает реплику гостя.
+ * Пометка «Имя:» остаётся у реплики гостя.
+ */
+fun splitGuestReply(reply: String, character: Character): List<ReplySegment> {
+    val guest = character.guestName.trim()
+    val text = reply.trim()
+    if (text.isEmpty()) return emptyList()
+    if (guest.isEmpty()) return listOf(ReplySegment(false, text))
+    val guestNames = (listOf(guest) + character.guestAliases)
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    val mainName = character.name.trim()
+    val segments = ArrayList<Pair<Boolean, StringBuilder>>()
+    fun append(isGuest: Boolean, line: String) {
+        if (segments.isEmpty() || segments.last().first != isGuest) {
+            segments.add(isGuest to StringBuilder())
+        }
+        val sb = segments.last().second
+        if (sb.isNotEmpty()) sb.append("\n")
+        sb.append(line)
+    }
+    text.lines().forEach { rawLine ->
+        val line = rawLine.trimEnd()
+        val trimmed = line.trim()
+        val guestRest = matchSpeakerLine(trimmed, guestNames)
+        val mainRest = if (guestRest == null && mainName.isNotEmpty()) {
+            matchSpeakerLine(trimmed, listOf(mainName))
+        } else {
+            null
+        }
+        when {
+            guestRest != null -> if (guestRest.isNotEmpty()) append(true, guestRest)
+            mainRest != null -> if (mainRest.isNotEmpty()) append(false, mainRest)
+            trimmed.isEmpty() -> if (segments.isNotEmpty()) append(segments.last().first, "")
+            segments.isNotEmpty() && segments.last().first -> append(true, line.trimStart())
+            else -> append(false, line.trimStart())
+        }
+    }
+    return segments.mapNotNull { (isGuest, sb) ->
+        val body = sb.toString().trim()
+        if (body.isEmpty()) return@mapNotNull null
+        val content = if (isGuest) "$guest: $body" else body
+        ReplySegment(isGuest, content)
+    }
+}
+
+/** Возвращает текст после имени говорящего, если строка начинается с имени. */
+private fun matchSpeakerLine(line: String, names: List<String>): String? {
+    if (line.isEmpty()) return null
+    for (rawName in names) {
+        val name = rawName.trim()
+        if (name.isEmpty()) continue
+        val escaped = Regex.escape(name)
+        val colon = Regex(
+            "^[*_~«»\"']*$escaped[*_~«»\"']*\\s*[:：]\\s*(.*)$",
+            RegexOption.IGNORE_CASE,
+        ).matchEntire(line)
+        if (colon != null) return colon.groupValues[1].trim()
+        val dash = Regex(
+            "^[*_~«»\"']*$escaped[*_~«»\"']*\\s*[—–-]\\s+(.*)$",
+            RegexOption.IGNORE_CASE,
+        ).matchEntire(line)
+        if (dash != null) return dash.groupValues[1].trim()
+        if (Regex("^[*_~«»\"']*$escaped[*_~«»\"']*$", RegexOption.IGNORE_CASE).matches(line)) return ""
+    }
+    return null
 }
 
 /** Окончания, которые бывают у имён в русских падежах и обращениях. */

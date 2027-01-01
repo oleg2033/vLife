@@ -12,7 +12,14 @@ import com.vlife.app.data.appendFactsToMemory
 import com.vlife.app.data.buildPrompt
 import com.vlife.app.data.buildPromptPreview
 import com.vlife.app.data.compactDescription
+import com.vlife.app.data.GuestCommand
+import com.vlife.app.data.ReplySegment
+import com.vlife.app.data.SceneSpeaker
+import com.vlife.app.data.findGuestCharacter
 import com.vlife.app.data.guestAddressed
+import com.vlife.app.data.parseGuestCommand
+import com.vlife.app.data.replySpeaker
+import com.vlife.app.data.splitGuestReply
 import com.vlife.app.data.trimHistory
 import com.vlife.app.data.messagesCountText
 import com.vlife.app.data.parseDialogueExamples
@@ -369,6 +376,73 @@ class ModelsTest {
         )
         val prompt = character.systemInstruction()
         assertFalse(prompt.contains("В сцене есть гость"))
+    }
+
+    @Test
+    fun guestCommandConnectAndDisconnect() {
+        assertEquals(
+            GuestCommand.Connect("Артемий"),
+            parseGuestCommand("((OOC: подключить гостя Артемий))"),
+        )
+        assertEquals(
+            GuestCommand.Connect("Артемий"),
+            parseGuestCommand("((OOC: guest Артемий))"),
+        )
+        assertEquals(GuestCommand.Disconnect, parseGuestCommand("((OOC: отключить гостя))"))
+        assertEquals(GuestCommand.Disconnect, parseGuestCommand("((OOC: guest off))"))
+        assertEquals(null, parseGuestCommand("((OOC: make photo))"))
+        assertEquals(null, parseGuestCommand("Привет, Артемий!"))
+    }
+
+    @Test
+    fun findGuestCharacterMatchesByNameAndCases() {
+        val artemiy = Character(
+            id = 2,
+            name = "Артемий",
+            slogan = "",
+            description = "Старший брат Олега.",
+            greeting = "",
+            avatar = "✨",
+            author = "vLife",
+            isBuiltin = false,
+        )
+        val sanka = guestCharacter()
+        val all = listOf(sanka, artemiy)
+        assertEquals(artemiy.id, findGuestCharacter(all, "Артемий", excludeId = sanka.id)?.id)
+        assertEquals(artemiy.id, findGuestCharacter(all, "Артемия", excludeId = sanka.id)?.id)
+        assertEquals(null, findGuestCharacter(all, "Санька", excludeId = sanka.id))
+    }
+
+    @Test
+    fun splitGuestReplyMakesSeparateMessages() {
+        val character = guestCharacter()
+        val parts = splitGuestReply(
+            "«Привет!» — улыбнулся Санька.\nАртём: Здравствуй, Олег.",
+            character,
+        )
+        assertEquals(
+            listOf(
+                ReplySegment(false, "«Привет!» — улыбнулся Санька."),
+                ReplySegment(true, "Артём: Здравствуй, Олег."),
+            ),
+            parts,
+        )
+        val onlyGuest = splitGuestReply("Артём: Привет, Олег!", character)
+        assertEquals(listOf(ReplySegment(true, "Артём: Привет, Олег!")), onlyGuest)
+    }
+
+    @Test
+    fun guestTurnAnswersOnlyWhenGuestIsAddressed() {
+        val character = guestCharacter()
+        val toGuest = listOf(userMessage(1, "Артём, как дела?"))
+        assertEquals(SceneSpeaker.GUEST, replySpeaker(character, toGuest))
+        val promptGuest = character.systemInstruction(history = toGuest)
+        assertTrue(promptGuest.contains("Ответь только за гостя"))
+        val toMain = listOf(userMessage(1, "Санька, пошли гулять!"))
+        assertEquals(SceneSpeaker.MAIN, replySpeaker(character, toMain))
+        val promptMain = character.systemInstruction(history = toMain)
+        assertTrue(promptMain.contains("Сейчас отвечает Санька"))
+        assertFalse(promptMain.contains("Сейчас пользователь обращается к гостю"))
     }
 
     private fun guestCharacter() = Character(

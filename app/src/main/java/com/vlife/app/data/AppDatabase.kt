@@ -782,6 +782,26 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         return writableDatabase.update("characters", values, "id = ?", arrayOf(characterId.toString())) > 0
     }
 
+    /** Сохраняет гостя сцены в карточке персонажа (имя, другие имена, описание). */
+    fun updateGuest(
+        characterId: Long,
+        guestName: String,
+        guestAliases: List<String> = emptyList(),
+        guestDescription: String = "",
+    ): Boolean {
+        val values = ContentValues().apply {
+            put("guest_name", guestName.trim())
+            put("guest_aliases", encodeKeys(guestAliases))
+            put("guest_description", guestDescription.trim())
+        }
+        return writableDatabase.update(
+            "characters",
+            values,
+            "id = ?",
+            arrayOf(characterId.toString()),
+        ) > 0
+    }
+
     /** Сохраняет начальную сцену чата (место, положение персонажей, время действия). */
     fun updateScene(characterId: Long, scene: String): Boolean {
         val values = ContentValues().apply { put("scene", scene.trim()) }
