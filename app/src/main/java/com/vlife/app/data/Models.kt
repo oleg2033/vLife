@@ -584,7 +584,7 @@ fun cleanGuestReply(reply: String, guestName: String, aliases: List<String> = em
     for (raw in names) {
         val escaped = Regex.escape(raw)
         val match = Regex(
-            "^[*_~«»\"']*$escaped[*_~«»\"']*\\s*[:：]\\s*",
+            "^[*_~«»\"']*$escaped[*_~«»\"']*\\s*[:：][*_~«»\"']*\\s*",
             RegexOption.IGNORE_CASE,
         ).find(text)
         if (match != null) {
