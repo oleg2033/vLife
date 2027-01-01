@@ -41,6 +41,10 @@ data class BackupCharacter(
     val altGreetings: List<String> = emptyList(),
     /** Сколько сообщений уже учтено при автосборе фактов. */
     val factsCovered: Int = 0,
+    /** Гость сцены: имя, другие имена и описание. */
+    val guestName: String = "",
+    val guestAliases: List<String> = emptyList(),
+    val guestDescription: String = "",
 )
 
 data class ImportSummary(
@@ -154,6 +158,9 @@ object HistoryBackup {
             characterObj.put("userName", character.userName)
             characterObj.put("userPersona", character.userPersona)
             characterObj.put("altGreetings", JSONArray(character.altGreetings))
+            characterObj.put("guestName", character.guestName)
+            characterObj.put("guestAliases", JSONArray(character.guestAliases))
+            characterObj.put("guestDescription", character.guestDescription)
 
             val lorebookArray = JSONArray()
             db.getLorebook(character.id).forEach { entry ->
@@ -284,6 +291,9 @@ object HistoryBackup {
                     userPersona = obj.optString("userPersona"),
                     altGreetings = parseStringArray(obj.optJSONArray("altGreetings")),
                     factsCovered = obj.optInt("factsCovered", 0),
+                    guestName = obj.optString("guestName"),
+                    guestAliases = parseStringArray(obj.optJSONArray("guestAliases")),
+                    guestDescription = obj.optString("guestDescription"),
                 ),
             )
         }

@@ -12,6 +12,7 @@ import com.vlife.app.data.appendFactsToMemory
 import com.vlife.app.data.buildPrompt
 import com.vlife.app.data.buildPromptPreview
 import com.vlife.app.data.compactDescription
+import com.vlife.app.data.guestAddressed
 import com.vlife.app.data.trimHistory
 import com.vlife.app.data.messagesCountText
 import com.vlife.app.data.parseDialogueExamples
@@ -320,6 +321,71 @@ class ModelsTest {
         assertTrue(preview.history.last().content.contains("Отвечай кратко."))
         assertEquals("Чай", preview.lorebook.single().entry.title)
     }
+
+    @Test
+    fun guestBlockExplainsRules() {
+        val character = guestCharacter()
+        val prompt = character.systemInstruction(history = listOf(userMessage(1, "Привет!")))
+        assertTrue(prompt.contains("В сцене есть гость: Артём"))
+        assertTrue(prompt.contains("Тёма"))
+        assertTrue(prompt.contains("1–2 предложения"))
+        assertTrue(prompt.contains("«Артём:»"))
+        assertTrue(prompt.contains("Не меняй пол, имя и роль пользователя"))
+        assertFalse(prompt.contains("Сейчас пользователь обращается к гостю"))
+    }
+
+    @Test
+    fun guestActivatesWhenUserCallsGuestByName() {
+        val character = guestCharacter()
+        val history = listOf(
+            assistantMessage(1, "«Привет!»"),
+            userMessage(2, "Тёма, знакомься — это Санька."),
+        )
+        val prompt = character.systemInstruction(history = history)
+        assertTrue(prompt.contains("Сейчас пользователь обращается к гостю Артём"))
+        assertTrue(guestAddressed(character, history))
+        assertFalse(guestAddressed(character, listOf(userMessage(1, "Как дела?"))))
+    }
+
+    @Test
+    fun guestNamesMatchRussianCases() {
+        val character = guestCharacter()
+        assertTrue(guestAddressed(character, listOf(userMessage(1, "Артёму привет"))))
+        assertTrue(guestAddressed(character, listOf(userMessage(1, "Поговори с Артёмом"))))
+        assertFalse(guestAddressed(character, listOf(userMessage(1, "Какой тёмный вечер"))))
+    }
+
+    @Test
+    fun noGuestBlockWithoutGuest() {
+        val character = Character(
+            id = 1,
+            name = "Санька",
+            slogan = "",
+            description = "Описание.",
+            greeting = "Привет!",
+            avatar = "✨",
+            author = "vLife",
+            isBuiltin = false,
+        )
+        val prompt = character.systemInstruction()
+        assertFalse(prompt.contains("В сцене есть гость"))
+    }
+
+    private fun guestCharacter() = Character(
+        id = 1,
+        name = "Санька",
+        slogan = "",
+        description = "Описание.",
+        greeting = "Привет!",
+        avatar = "✨",
+        author = "vLife",
+        isBuiltin = false,
+        userName = "Олег",
+        userPersona = "Олег — мужчина 30+, старший друг Саньки.",
+        guestName = "Артём",
+        guestAliases = listOf("Тёма"),
+        guestDescription = "Старший брат Олега, серьёзный, работает в журнале.",
+    )
 
     private fun userMessage(id: Long, content: String) = ChatMessage(
         id = id,

@@ -244,7 +244,8 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                         null
                     },
                     onSave = { name, slogan, description, greeting, avatar, author, examples, postHistory,
-                               userName, userPersona, altGreetings, importedLorebook, onResult ->
+                               userName, userPersona, altGreetings, guestName, guestAliases, guestDescription,
+                               importedLorebook, onResult ->
                         viewModel.saveCharacter(
                             id = editing?.id,
                             name = name,
@@ -259,6 +260,9 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                             userName = userName,
                             userPersona = userPersona,
                             altGreetings = altGreetings,
+                            guestName = guestName,
+                            guestAliases = guestAliases,
+                            guestDescription = guestDescription,
                         ) { success ->
                             onResult(success)
                             if (success) {

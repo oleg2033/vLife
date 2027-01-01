@@ -39,7 +39,10 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 post_history TEXT NOT NULL DEFAULT '',
                 user_name TEXT NOT NULL DEFAULT '',
                 user_persona TEXT NOT NULL DEFAULT '',
-                alt_greetings TEXT NOT NULL DEFAULT '[]'
+                alt_greetings TEXT NOT NULL DEFAULT '[]',
+                guest_name TEXT NOT NULL DEFAULT '',
+                guest_aliases TEXT NOT NULL DEFAULT '[]',
+                guest_description TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -129,6 +132,11 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         }
         if (oldVersion < 11) {
             addColumnIfMissing(db, "characters", "facts_covered", "INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 12) {
+            addColumnIfMissing(db, "characters", "guest_name", "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(db, "characters", "guest_aliases", "TEXT NOT NULL DEFAULT '[]'")
+            addColumnIfMissing(db, "characters", "guest_description", "TEXT NOT NULL DEFAULT ''")
         }
     }
 
@@ -504,6 +512,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     put("user_name", data.userName)
                     put("user_persona", data.userPersona)
                     put("alt_greetings", encodeKeys(data.altGreetings))
+                    put("guest_name", data.guestName)
+                    put("guest_aliases", encodeKeys(data.guestAliases))
+                    put("guest_description", data.guestDescription)
                 }
                 db.update("characters", values, "id = ?", arrayOf(id.toString()))
                 val oldPaths = collectImagePaths(db, "character_id = ?", arrayOf(id.toString()))
@@ -527,6 +538,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     userName = data.userName,
                     userPersona = data.userPersona,
                     altGreetings = data.altGreetings,
+                    guestName = data.guestName,
+                    guestAliases = data.guestAliases,
+                    guestDescription = data.guestDescription,
                 )
                 val values = ContentValues().apply {
                     put("memory", data.memory)
@@ -641,6 +655,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         userName: String = "",
         userPersona: String = "",
         altGreetings: List<String> = emptyList(),
+        guestName: String = "",
+        guestAliases: List<String> = emptyList(),
+        guestDescription: String = "",
     ): Long {
         val db = writableDatabase
         db.beginTransaction()
@@ -659,6 +676,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 userName = userName,
                 userPersona = userPersona,
                 altGreetings = altGreetings,
+                guestName = guestName,
+                guestAliases = guestAliases,
+                guestDescription = guestDescription,
             )
             lorebook.forEach { entry ->
                 insertLorebookRow(db, id, entry)
@@ -691,6 +711,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         userName: String = "",
         userPersona: String = "",
         altGreetings: List<String>? = null,
+        guestName: String = "",
+        guestAliases: List<String> = emptyList(),
+        guestDescription: String = "",
     ): Boolean {
         val db = writableDatabase
         db.beginTransaction()
@@ -707,6 +730,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 put("user_name", userName)
                 put("user_persona", userPersona)
                 if (altGreetings != null) put("alt_greetings", encodeKeys(altGreetings))
+                put("guest_name", guestName)
+                put("guest_aliases", encodeKeys(guestAliases))
+                put("guest_description", guestDescription)
             }
             val updated = db.update(
                 "characters",
@@ -851,6 +877,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         userName: String = "",
         userPersona: String = "",
         altGreetings: List<String> = emptyList(),
+        guestName: String = "",
+        guestAliases: List<String> = emptyList(),
+        guestDescription: String = "",
     ): Long {
         val values = ContentValues().apply {
             put("name", name)
@@ -866,6 +895,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             put("user_name", userName)
             put("user_persona", userPersona)
             put("alt_greetings", encodeKeys(altGreetings))
+            put("guest_name", guestName)
+            put("guest_aliases", encodeKeys(guestAliases))
+            put("guest_description", guestDescription)
         }
         return db.insertOrThrow("characters", null, values)
     }
@@ -947,6 +979,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         userName = getString(getColumnIndexOrThrow("user_name")),
         userPersona = getString(getColumnIndexOrThrow("user_persona")),
         altGreetings = decodeKeys(getString(getColumnIndexOrThrow("alt_greetings"))),
+        guestName = getString(getColumnIndexOrThrow("guest_name")),
+        guestAliases = decodeKeys(getString(getColumnIndexOrThrow("guest_aliases"))),
+        guestDescription = getString(getColumnIndexOrThrow("guest_description")),
     )
 
     private fun Cursor.toMessage(): ChatMessage = ChatMessage(
@@ -976,7 +1011,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
 
     companion object {
         private const val DB_NAME = "vlife.db"
-        private const val DB_VERSION = 11
+        private const val DB_VERSION = 12
 
         private val CHARACTER_COLUMNS = arrayOf(
             "id",
@@ -999,6 +1034,9 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             "user_name",
             "user_persona",
             "alt_greetings",
+            "guest_name",
+            "guest_aliases",
+            "guest_description",
         )
         private val MESSAGE_COLUMNS = arrayOf(
             "id", "character_id", "role", "content", "created_at", "image_path", "image_file_id", "pinned", "feedback",

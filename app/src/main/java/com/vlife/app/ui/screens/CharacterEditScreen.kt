@@ -92,6 +92,9 @@ fun CharacterEditScreen(
         userName: String,
         userPersona: String,
         altGreetings: List<String>,
+        guestName: String,
+        guestAliases: List<String>,
+        guestDescription: String,
         importedLorebook: List<LorebookEntryDraft>?,
         onResult: (Boolean) -> Unit,
     ) -> Unit,
@@ -109,6 +112,11 @@ fun CharacterEditScreen(
     var userName by rememberSaveable(character?.id) { mutableStateOf(character?.userName.orEmpty()) }
     var userPersona by rememberSaveable(character?.id) { mutableStateOf(character?.userPersona.orEmpty()) }
     var altGreetings by remember(character?.id) { mutableStateOf(character?.altGreetings.orEmpty()) }
+    var guestName by rememberSaveable(character?.id) { mutableStateOf(character?.guestName.orEmpty()) }
+    var guestAliasesText by rememberSaveable(character?.id) {
+        mutableStateOf(character?.guestAliases?.joinToString(", ").orEmpty())
+    }
+    var guestDescription by rememberSaveable(character?.id) { mutableStateOf(character?.guestDescription.orEmpty()) }
     var avatar by rememberSaveable(character?.id) { mutableStateOf(character?.avatar ?: "✨") }
     var author by rememberSaveable(character?.id) {
         mutableStateOf(character?.author?.removePrefix("@") ?: BUILT_IN_AUTHOR)
@@ -149,6 +157,9 @@ fun CharacterEditScreen(
                     userName = imported.userName
                     userPersona = imported.userPersona
                     altGreetings = imported.altGreetings
+                    guestName = imported.guestName
+                    guestAliasesText = imported.guestAliases.joinToString(", ")
+                    guestDescription = imported.guestDescription
                     avatar = imported.avatar
                     author = imported.author.removePrefix("@")
                     importedLorebook = imported.lorebook
@@ -246,6 +257,12 @@ fun CharacterEditScreen(
                 userName.trim(),
                 userPersona.trim(),
                 altGreetings,
+                guestName.trim(),
+                guestAliasesText.split(',', ';', '\n')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinctBy { it.lowercase() },
+                guestDescription.trim(),
                 importedLorebook,
             ) { ok ->
                 saving = false
@@ -530,6 +547,33 @@ fun CharacterEditScreen(
                 minLines = 3,
             )
 
+            LabeledField(
+                label = "Гость сцены (имя)",
+                value = guestName,
+                onValueChange = { guestName = it.take(MAX_GUEST_NAME) },
+                maxLength = MAX_GUEST_NAME,
+                placeholder = "Например, Артём. Оставьте пустым, если гостя нет",
+                singleLine = true,
+            )
+
+            LabeledField(
+                label = "Гость сцены — другие имена",
+                value = guestAliasesText,
+                onValueChange = { guestAliasesText = it.take(MAX_GUEST_ALIASES) },
+                maxLength = MAX_GUEST_ALIASES,
+                placeholder = "Например, Тёма, Артёмыч (через запятую)",
+                singleLine = true,
+            )
+
+            LabeledField(
+                label = "Гость сцены — описание",
+                value = guestDescription,
+                onValueChange = { guestDescription = it.take(MAX_GUEST_DESCRIPTION) },
+                maxLength = MAX_GUEST_DESCRIPTION,
+                placeholder = "Характер, роль в сцене, как говорит… Гость отвечает коротко, 1–2 предложения",
+                minLines = 3,
+            )
+
             OutlinedTextField(
                 value = author,
                 onValueChange = { author = it.take(30) },
@@ -737,3 +781,6 @@ private const val MAX_EXAMPLES = 8000
 private const val MAX_POST_HISTORY = 2000
 private const val MAX_USER_NAME = 60
 private const val MAX_USER_PERSONA = 2000
+private const val MAX_GUEST_NAME = 40
+private const val MAX_GUEST_ALIASES = 120
+private const val MAX_GUEST_DESCRIPTION = 1200

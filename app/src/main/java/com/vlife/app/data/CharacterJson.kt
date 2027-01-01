@@ -69,6 +69,15 @@ object CharacterJson {
         val userPersona = firstString(obj, listOf("user_persona", "userPersona"))
             .ifEmpty { vlife?.optString("user_persona").orEmpty() }
             .trim()
+        val guestName = firstString(obj, listOf("guest_name", "guestName"))
+            .ifEmpty { vlife?.optString("guest_name").orEmpty() }
+            .trim()
+        val guestDescription = firstString(obj, listOf("guest_description", "guestDescription"))
+            .ifEmpty { vlife?.optString("guest_description").orEmpty() }
+            .trim()
+        val guestAliases = (parseStringArray(obj.optJSONArray("guest_aliases")) +
+            parseStringArray(vlife?.optJSONArray("guest_aliases")))
+            .distinctBy { it.lowercase() }
 
         ImportedCharacter(
             name = name,
@@ -83,6 +92,9 @@ object CharacterJson {
             userName = userName,
             userPersona = userPersona,
             altGreetings = altGreetings,
+            guestName = guestName,
+            guestAliases = guestAliases,
+            guestDescription = guestDescription,
         )
     }
 
@@ -130,6 +142,9 @@ object CharacterJson {
         vlife.put("version", 1)
         vlife.put("user_name", character.userName)
         vlife.put("user_persona", character.userPersona)
+        vlife.put("guest_name", character.guestName)
+        vlife.put("guest_aliases", JSONArray(character.guestAliases))
+        vlife.put("guest_description", character.guestDescription)
         data.put("extensions", JSONObject().put("vlife", vlife))
 
         val root = JSONObject()

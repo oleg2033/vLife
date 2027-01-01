@@ -123,6 +123,12 @@ data class Character(
     val userPersona: String = "",
     /** Дополнительные приветствия (alternate_greetings). */
     val altGreetings: List<String> = emptyList(),
+    /** Гость сцены: имя второго персонажа (пусто — гостя нет). */
+    val guestName: String = "",
+    /** Другие имена гостя, по которым пользователь может к нему обратиться. */
+    val guestAliases: List<String> = emptyList(),
+    /** Краткое описание гостя: характер и роль в сцене. */
+    val guestDescription: String = "",
 )
 
 data class LorebookEntry(
@@ -168,6 +174,9 @@ data class ImportedCharacter(
     val userName: String = "",
     val userPersona: String = "",
     val altGreetings: List<String> = emptyList(),
+    val guestName: String = "",
+    val guestAliases: List<String> = emptyList(),
+    val guestDescription: String = "",
 )
 
 data class ChatMessage(
@@ -280,8 +289,64 @@ fun Character.systemInstruction(
             builder.append("\n— ${entry.title.trim().ifBlank { "Запись" }}: ${entry.content.trim()}")
         }
     }
+
+    val guest = guestName.trim()
+    if (guest.isNotEmpty()) {
+        val mainName = name.trim().ifBlank { "основной персонаж" }
+        builder.append("\n\nВ сцене есть гость: $guest")
+        val aliases = guestAliases.map { it.trim() }.filter { it.isNotEmpty() }
+        if (aliases.isNotEmpty()) {
+            builder.append(" (его также зовут ${aliases.joinToString(", ")}).")
+        } else {
+            builder.append(".")
+        }
+        val guestText = applyPlaceholders(guestDescription.trim(), this)
+        if (guestText.isNotBlank()) {
+            builder.append(" ").append(guestText.take(MAX_GUEST_DESCRIPTION_CHARS))
+        }
+        builder.append(
+            " Гость — второй персонаж сцены, а не главный герой. " +
+                "Он отвечает коротко, 1–2 предложения, и пишет свою реплику с пометкой «$guest:» в начале, отдельной строкой. " +
+                "Говори за гостя только тогда, когда пользователь обращается к нему по имени или когда этого требует сцена. " +
+                "Не перебивай основного персонажа: сначала идёт ответ $mainName, а реплика гостя — после него. " +
+                "Не меняй пол, имя и роль пользователя: он тот, кто указан в разделе «Твой собеседник»."
+        )
+        if (guestAddressed(this, history)) {
+            builder.append("\n\nСейчас пользователь обращается к гостю $guest. ")
+            builder.append("Добавь его короткий ответ (1–2 предложения) с пометкой «$guest:».")
+        }
+    }
     return builder.toString()
 }
+
+/**
+ * Зовёт ли пользователь гостя по имени в последнем сообщении.
+ * Учитывает падежи («Артёма», «Тёме») и другие имена гостя.
+ */
+fun guestAddressed(character: Character, history: List<ChatMessage>): Boolean {
+    val guest = character.guestName.trim().lowercase()
+    if (guest.isEmpty()) return false
+    val lastUser = history.lastOrNull { it.isUser }?.content?.lowercase() ?: return false
+    val names = (listOf(guest) + character.guestAliases.map { it.trim().lowercase() })
+        .filter { it.isNotEmpty() }
+        .distinct()
+    val words = Regex("[a-zа-яё]+").findAll(lastUser).map { it.value }.toList()
+    return names.any { name ->
+        val stem = name.trimEnd('а', 'я', 'ь', 'й', 'е', 'и', 'о', 'у', 'ы', 'ю', 'ё').ifEmpty { name }
+        words.any { word ->
+            word == name ||
+                (stem.length >= 2 && word.startsWith(stem) && word.substring(stem.length) in GUEST_NAME_ENDINGS)
+        }
+    }
+}
+
+/** Окончания, которые бывают у имён в русских падежах и обращениях. */
+private val GUEST_NAME_ENDINGS = setOf(
+    "", "а", "я", "у", "ю", "е", "и", "ы", "о",
+    "ом", "ем", "ой", "ей", "ою", "ею",
+    "ам", "ям", "ах", "ях", "ами", "ями",
+    "ий", "ия", "ию", "ием", "ии", "ь", "ью",
+)
 
 /**
  * Собирает все части запроса: системную инструкцию, примеры диалога
@@ -679,5 +744,6 @@ private const val MAX_PINNED_MESSAGES = 5
 private const val MAX_PINNED_CHARS = 400
 private const val MAX_EXAMPLE_MESSAGES = 30
 private const val MAX_LIKED_EXAMPLES = 3
+private const val MAX_GUEST_DESCRIPTION_CHARS = 800
 private val USER_LABELS = setOf("user", "пользователь", "собеседник", "ты")
 private val CHAR_LABELS = setOf("char", "character", "bot", "assistant", "персонаж", "ассистент", "бот")

@@ -617,6 +617,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         userName: String = "",
         userPersona: String = "",
         altGreetings: List<String>? = null,
+        guestName: String = "",
+        guestAliases: List<String> = emptyList(),
+        guestDescription: String = "",
         onFinished: (Boolean) -> Unit,
     ) {
         val appContext = getApplication<Application>()
@@ -638,6 +641,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             userName = userName,
                             userPersona = userPersona,
                             altGreetings = altGreetings.orEmpty(),
+                            guestName = guestName,
+                            guestAliases = guestAliases,
+                            guestDescription = guestDescription,
                         )
                         if (isPhoto) {
                             val finalPath = AvatarStore.finalize(appContext, avatar, newId)
@@ -665,6 +671,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             userName = userName,
                             userPersona = userPersona,
                             altGreetings = altGreetings,
+                            guestName = guestName,
+                            guestAliases = guestAliases,
+                            guestDescription = guestDescription,
                         )
                         if (updated && AvatarStore.isLocalPath(oldAvatar.orEmpty())) {
                             val oldFile = AvatarStore.fileFromPath(oldAvatar.orEmpty())
