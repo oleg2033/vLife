@@ -16,13 +16,16 @@ import com.vlife.app.data.GuestCommand
 import com.vlife.app.data.ReplySegment
 import com.vlife.app.data.SceneSpeaker
 import com.vlife.app.data.appendFactsToMemory
+import com.vlife.app.data.cleanGuestReply
 import com.vlife.app.data.compactDescription
 import com.vlife.app.data.findGuestCharacter
+import com.vlife.app.data.guestPrompt
 import com.vlife.app.data.parseGuestCommand
 import com.vlife.app.data.replySpeaker
 import com.vlife.app.data.splitGuestReply
 import com.vlife.app.data.ChatImageStore
 import com.vlife.app.data.ChatMessage
+import com.vlife.app.data.ChatResult
 import com.vlife.app.data.HistoryBackup
 import com.vlife.app.data.LorebookEntry
 import com.vlife.app.data.LorebookEntryDraft
@@ -1407,6 +1410,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val drawMode = drawCommandMode(loadedHistory.lastOrNull { it.isUser }?.content.orEmpty())
             val reply: String
             val replyImagePath: String
+            // Нужно ли после основного персонажа запросить отдельную реплику гостя.
+            var guestFollowUp = false
             if (drawMode != null) {
                 _uiState.update { state ->
                     state.copy(streamingCharacterId = characterId, streamingText = "Рисую…")
@@ -1462,39 +1467,52 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         if (state.streamingCharacterId == characterId) state.copy(streamingText = text) else state
                     }
                 }
-                val basePrompt = character.buildPrompt(lorebook, history)
-                val prompt = if (continueMode) {
-                    basePrompt.copy(
-                        tail = listOf(basePrompt.tail.trim(), CONTINUE_NOTE)
-                            .filter { it.isNotBlank() }
-                            .joinToString("\n\n"),
-                    )
+                // Кто отвечает: основной персонаж, гость или оба (как в групповом чате).
+                val speaker = replySpeaker(character, loadedHistory)
+                val guestName = character.guestName.trim()
+                val guestOnlyTurn = !continueMode && guestName.isNotEmpty() && speaker == SceneSpeaker.GUEST
+                guestFollowUp = !continueMode && guestName.isNotEmpty() && speaker == SceneSpeaker.BOTH
+                if (guestOnlyTurn) {
+                    // Гость отвечает своим отдельным запросом со своей карточкой.
+                    val guestReply = generateGuestReply(character, history, lorebook, config, onChunk)
+                    recordUsage(guestReply.usage)
+                    reply = "$guestName: ${guestReply.content}"
+                    replyImagePath = ""
                 } else {
-                    basePrompt
+                    val basePrompt = character.buildPrompt(lorebook, history)
+                    val prompt = if (continueMode) {
+                        basePrompt.copy(
+                            tail = listOf(basePrompt.tail.trim(), CONTINUE_NOTE)
+                                .filter { it.isNotBlank() }
+                                .joinToString("\n\n"),
+                        )
+                    } else {
+                        basePrompt
+                    }
+                    val result = if (config.provider == AiProvider.ALTERNATIVE) {
+                        openAiClient.sendMessageStream(
+                            apiKey = config.apiKey,
+                            prompt = prompt,
+                            history = history,
+                            model = config.model,
+                            maxTokens = _uiState.value.maxTokens,
+                            baseUrl = config.baseUrl,
+                            onChunk = onChunk,
+                        )
+                    } else {
+                        gigaChatClient.sendMessageStream(
+                            apiKey = config.apiKey,
+                            prompt = prompt,
+                            history = history,
+                            model = config.model,
+                            maxTokens = _uiState.value.maxTokens,
+                            onChunk = onChunk,
+                        )
+                    }
+                    recordUsage(result.usage)
+                    reply = result.content
+                    replyImagePath = ""
                 }
-                val result = if (config.provider == AiProvider.ALTERNATIVE) {
-                    openAiClient.sendMessageStream(
-                        apiKey = config.apiKey,
-                        prompt = prompt,
-                        history = history,
-                        model = config.model,
-                        maxTokens = _uiState.value.maxTokens,
-                        baseUrl = config.baseUrl,
-                        onChunk = onChunk,
-                    )
-                } else {
-                    gigaChatClient.sendMessageStream(
-                        apiKey = config.apiKey,
-                        prompt = prompt,
-                        history = history,
-                        model = config.model,
-                        maxTokens = _uiState.value.maxTokens,
-                        onChunk = onChunk,
-                    )
-                }
-                recordUsage(result.usage)
-                reply = result.content
-                replyImagePath = ""
             }
 
             withContext(Dispatchers.IO) {
@@ -1518,6 +1536,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     ) {
                         segments = listOf(ReplySegment(true, "${character.guestName.trim()}: ${reply.trim()}"))
                     }
+                    // Основной персонаж уже написал за гостя: отдельный запрос не нужен.
+                    if (segments.any { it.isGuest }) guestFollowUp = false
                     if (segments.isEmpty()) {
                         db.insertMessage(characterId, ROLE_ASSISTANT, reply, imagePath = replyImagePath)
                     } else {
@@ -1529,6 +1549,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 imagePath = if (index == 0) replyImagePath else "",
                             )
                         }
+                    }
+                }
+            }
+            if (guestFollowUp) {
+                // Гость отвечает вторым отдельным запросом со своей карточкой.
+                val hostHistory = withContext(Dispatchers.IO) { db.getMessages(characterId) }
+                val guestStreamed = StringBuilder()
+                val guestPrefix = "${character.guestName.trim()}: "
+                val guestChunk: (String) -> Unit = { chunk ->
+                    if (characterId in stopRequested) throw GenerationStoppedException()
+                    guestStreamed.append(chunk)
+                    val text = guestPrefix + guestStreamed
+                    _uiState.update { state ->
+                        if (state.streamingCharacterId == characterId) state.copy(streamingText = text) else state
+                    }
+                }
+                val guestReply = try {
+                    generateGuestReply(character, hostHistory, lorebook, config, guestChunk)
+                } catch (e: GenerationStoppedException) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Основной ответ уже сохранён: если гость не ответил, ошибку не показываем.
+                    null
+                }
+                if (guestReply != null) {
+                    recordUsage(guestReply.usage)
+                    withContext(Dispatchers.IO) {
+                        db.insertMessage(characterId, ROLE_ASSISTANT, guestPrefix + guestReply.content)
                     }
                 }
             }
@@ -1585,6 +1635,62 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (stopped) {
             finishStoppedReply(characterId, streamed.toString().trim())
         }
+    }
+
+    /**
+     * Отдельный запрос к модели за гостя сцены, как в групповом чате Character AI:
+     * у гостя своя карточка, свой системный запрос и общая история переписки.
+     */
+    private suspend fun generateGuestReply(
+        host: Character,
+        history: List<ChatMessage>,
+        lorebook: List<LorebookEntry>,
+        config: ApiConfig,
+        onChunk: (String) -> Unit,
+    ): ChatResult {
+        val guestName = host.guestName.trim()
+        val card = withContext(Dispatchers.IO) {
+            findGuestCharacter(db.getCharacters(), guestName, excludeId = host.id)
+        }
+        // Если карточка гостя удалена или переименована, берём краткое описание из сцены.
+        val guest = card ?: Character(
+            id = 0,
+            name = guestName,
+            slogan = "",
+            description = host.guestDescription.trim(),
+            greeting = "",
+            avatar = "",
+            author = BUILT_IN_AUTHOR,
+            isBuiltin = false,
+        )
+        val historyForModel = if (config.provider == AiProvider.GIGACHAT) {
+            withContext(Dispatchers.IO) { uploadHistoryImages(config.apiKey, history) }
+        } else {
+            history
+        }
+        val prompt = guestPrompt(guest, host, lorebook, history)
+        val result = if (config.provider == AiProvider.ALTERNATIVE) {
+            openAiClient.sendMessageStream(
+                apiKey = config.apiKey,
+                prompt = prompt,
+                history = historyForModel,
+                model = config.model,
+                maxTokens = _uiState.value.maxTokens,
+                baseUrl = config.baseUrl,
+                onChunk = onChunk,
+            )
+        } else {
+            gigaChatClient.sendMessageStream(
+                apiKey = config.apiKey,
+                prompt = prompt,
+                history = historyForModel,
+                model = config.model,
+                maxTokens = _uiState.value.maxTokens,
+                onChunk = onChunk,
+            )
+        }
+        val cleaned = cleanGuestReply(result.content, guestName, host.guestAliases)
+        return ChatResult(if (cleaned.isEmpty()) result.content else cleaned, result.usage)
     }
 
     /** Завершает остановленный ответ: сохраняет напечатанную часть в чат. */

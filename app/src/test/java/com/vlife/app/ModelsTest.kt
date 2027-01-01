@@ -448,6 +448,45 @@ class ModelsTest {
     }
 
     @Test
+    fun guestPromptUsesGuestCardAndSharedScene() {
+        val host = guestCharacter()
+        val card = Character(
+            id = 2,
+            name = "Артём",
+            slogan = "Серьёзный и заботливый.",
+            description = "Старший брат Олега.",
+            greeting = "Привет.",
+            avatar = "✨",
+            author = "vLife",
+            isBuiltin = false,
+            postHistory = "Говори отрывисто.",
+        )
+        val prompt = guestPrompt(card, host, history = listOf(userMessage(1, "Тёма, как дела?")))
+        assertTrue(prompt.system.contains("персонаж по имени «Артём»"))
+        assertTrue(prompt.system.contains("Старший брат Олега"))
+        assertTrue(prompt.system.contains("Серьёзный и заботливый"))
+        assertTrue(prompt.system.contains("Твой собеседник: Олег"))
+        assertTrue(prompt.system.contains("Сейчас говоришь только ты"))
+        assertTrue(prompt.system.contains("Не пиши реплики, мысли и действия за Санька"))
+        assertTrue(prompt.system.contains("Говори отрывисто"))
+        assertFalse(prompt.system.contains("В сцене есть гость"))
+    }
+
+    @Test
+    fun guestReplyLosesNamePrefix() {
+        assertEquals("Привет, Олег!", cleanGuestReply("Артём: Привет, Олег!", "Артём", listOf("Тёма")))
+        assertEquals("Привет!", cleanGuestReply("**Тёма:** Привет!", "Артём", listOf("Тёма")))
+        assertEquals("Просто текст", cleanGuestReply("Просто текст", "Артём"))
+    }
+
+    @Test
+    fun guestAliasDiminutiveIsRecognized() {
+        val character = guestCharacter()
+        assertTrue(guestAddressed(character, listOf(userMessage(1, "Тёмка, ты где?"))))
+        assertTrue(guestAddressed(character, listOf(userMessage(1, "да Тёма?"))))
+    }
+
+    @Test
     fun guestTurnAnswersOnlyWhenGuestIsAddressed() {
         val character = guestCharacter()
         val toGuest = listOf(userMessage(1, "Артём, как дела?"))
