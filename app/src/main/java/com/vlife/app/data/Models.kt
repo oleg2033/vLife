@@ -381,8 +381,16 @@ private fun nameAddressed(name: String, text: String): Boolean {
 
 /** OOC-команда управления гостем сцены. */
 sealed interface GuestCommand {
-    /** Подключить к сцене уже существующего персонажа с указанным именем. */
-    data class Connect(val name: String) : GuestCommand
+    /**
+     * Подключить к сцене уже существующего персонажа с указанным именем.
+     * aliases — другие имена гостя («он же Тёма»).
+     * replyNow — сразу попросить модель ответить за гостя.
+     */
+    data class Connect(
+        val name: String,
+        val aliases: List<String> = emptyList(),
+        val replyNow: Boolean = false,
+    ) : GuestCommand
 
     /** Убрать гостя из сцены. */
     data object Disconnect : GuestCommand
@@ -414,31 +422,68 @@ fun parseGuestCommand(text: String): GuestCommand? {
     if (disconnectPrefixes.any { lower == it || lower.startsWith("$it ") || lower.startsWith("$it,") }) {
         return GuestCommand.Disconnect
     }
-    val connectPrefixes = listOf(
-        "подключить гостя", "подключи гостя", "подключить гостей",
-        "добавить гостя", "добавь гостя", "позвать гостя", "позови гостя",
-        "пригласить гостя", "пригласи гостя",
-        "connect guest", "add guest", "invite guest", "guest add",
+    val replyPrefixes = listOf(
+        "отвечай за", "ответь за", "говори за", "скажи за", "пиши за", "играй за", "ответ за",
+        "reply as", "answer as", "speak as", "write as", "talk as",
     )
     var rest: String? = null
-    for (prefix in connectPrefixes) {
-        if (lower == prefix || lower.startsWith("$prefix ") || lower.startsWith("$prefix,")) {
+    var replyNow = false
+    for (prefix in replyPrefixes) {
+        if (lower.startsWith("$prefix ") || lower.startsWith("$prefix,")) {
             rest = body.substring(prefix.length)
+            replyNow = true
             break
+        }
+    }
+    if (rest == null) {
+        val connectPrefixes = listOf(
+            "подключить гостя", "подключи гостя", "подключить гостей",
+            "добавить гостя", "добавь гостя", "позвать гостя", "позови гостя",
+            "пригласить гостя", "пригласи гостя",
+            "connect guest", "add guest", "invite guest", "guest add",
+        )
+        for (prefix in connectPrefixes) {
+            if (lower == prefix || lower.startsWith("$prefix ") || lower.startsWith("$prefix,")) {
+                rest = body.substring(prefix.length)
+                break
+            }
         }
     }
     if (rest == null && lower.startsWith("guest ")) {
         rest = body.substring("guest".length)
     }
     if (rest == null) return null
-    var name = rest.trimStart(' ', ':', '：', '-', '—', ',', '.').trim()
+    val (name, aliases) = parseGuestNameAndAliases(rest)
+    return if (name.isEmpty()) null else GuestCommand.Connect(name, aliases, replyNow)
+}
+
+/** Разделитель основного имени гостя и его других имён: «Артемий, он же Тёма». */
+private val GUEST_ALIAS_SEPARATOR = Regex(
+    "(?i)(?:\\s*[,;]\\s*(?:он же|она же|то есть|иначе|aka|a\\.?k\\.?a\\.?|также известен как|по прозвищу)?" +
+        "|\\s+(?:он же|она же|то есть|иначе|aka|a\\.?k\\.?a\\.?|также известен как|по прозвищу))\\s*"
+)
+
+/** Делит текст после команды на имя гостя и список других имён. */
+private fun parseGuestNameAndAliases(rawRest: String): Pair<String, List<String>> {
+    val cleaned = rawRest.trimStart(' ', ':', '：', '-', '—', ',', '.').trim()
+    val parts = cleaned.split(GUEST_ALIAS_SEPARATOR).map { it.trim() }.filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return "" to emptyList()
+    val name = cleanGuestName(parts.first())
+    val aliases = parts.drop(1)
+        .map { cleanGuestName(it) }
+        .filter { it.isNotEmpty() }
+        .distinct()
+    return name to aliases
+}
+
+/** Убирает из имени гостя слова «по имени» и хвост «в сцену/в чат». */
+private fun cleanGuestName(raw: String): String {
+    var name = raw.trim()
     if (name.startsWith("по имени ", ignoreCase = true)) name = name.substring("по имени ".length).trim()
     name = name
         .replace(Regex("(?i)\\s+(в|к|во)\\s+(сцену|сцене|сцены|чат|диалог|игру).*$"), "")
         .trim()
-        .trim('"', '«', '»')
-        .trim()
-    return if (name.isEmpty()) null else GuestCommand.Connect(name)
+    return name.trim('"', '«', '»', '.').trim()
 }
 
 /**

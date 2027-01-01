@@ -395,6 +395,22 @@ class ModelsTest {
     }
 
     @Test
+    fun guestCommandReplyAsGuestWithAlias() {
+        assertEquals(
+            GuestCommand.Connect("Артемия", aliases = listOf("Тёма"), replyNow = true),
+            parseGuestCommand("((OOC: отвечай за Артемия, он же Тёма ))"),
+        )
+        assertEquals(
+            GuestCommand.Connect("Артемий", aliases = listOf("Тёма"), replyNow = true),
+            parseGuestCommand("((OOC: говори за Артемий он же Тёма))"),
+        )
+        assertEquals(
+            GuestCommand.Connect("Артемий", aliases = emptyList(), replyNow = false),
+            parseGuestCommand("((OOC: подключить гостя Артемий))"),
+        )
+    }
+
+    @Test
     fun findGuestCharacterMatchesByNameAndCases() {
         val artemiy = Character(
             id = 2,

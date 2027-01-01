@@ -13,10 +13,13 @@ import com.vlife.app.data.CONTINUE_NOTE
 import com.vlife.app.data.Character
 import com.vlife.app.data.ChatError
 import com.vlife.app.data.GuestCommand
+import com.vlife.app.data.ReplySegment
+import com.vlife.app.data.SceneSpeaker
 import com.vlife.app.data.appendFactsToMemory
 import com.vlife.app.data.compactDescription
 import com.vlife.app.data.findGuestCharacter
 import com.vlife.app.data.parseGuestCommand
+import com.vlife.app.data.replySpeaker
 import com.vlife.app.data.splitGuestReply
 import com.vlife.app.data.ChatImageStore
 import com.vlife.app.data.ChatMessage
@@ -228,7 +231,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
             val guestCommand = if (image.isEmpty()) parseGuestCommand(content) else null
             if (guestCommand != null) {
-                handleGuestCommand(characterId, content, guestCommand)
+                if (handleGuestCommand(characterId, content, guestCommand)) {
+                    requestReply(characterId)
+                }
                 return@launch
             }
 
@@ -256,19 +261,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Выполняет OOC-команду гостя: подключает существующего персонажа
      * или убирает гостя из сцены. В чат добавляется короткое подтверждение.
+     * Возвращает true, если теперь нужно сразу запросить ответ модели за гостя.
      */
-    private suspend fun handleGuestCommand(characterId: Long, text: String, command: GuestCommand) {
-        val notice = try {
+    private suspend fun handleGuestCommand(characterId: Long, text: String, command: GuestCommand): Boolean {
+        val pendingReply = command is GuestCommand.Connect && command.replyNow
+        var done = false
+        var notice: String? = null
+        var finished = true
+        try {
             withContext(Dispatchers.IO) {
                 db.insertMessage(characterId, ROLE_USER, text)
                 val current = db.getCharacter(characterId)
-                val message = if (current == null) {
-                    "Персонаж не найден."
+                if (current == null) {
+                    notice = "Персонаж не найден."
                 } else when (command) {
                     is GuestCommand.Connect -> {
                         val guest = findGuestCharacter(db.getCharacters(), command.name, excludeId = characterId)
                         if (guest == null) {
-                            "Персонаж «${command.name.trim()}» не найден. Проверьте имя на главном экране."
+                            notice = "Персонаж «${command.name.trim()}» не найден. Проверьте имя на главном экране."
                         } else {
                             val description = listOf(guest.slogan.trim(), compactDescription(guest.description))
                                 .filter { it.isNotBlank() }
@@ -276,13 +286,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             val saved = db.updateGuest(
                                 characterId = characterId,
                                 guestName = guest.name,
-                                guestAliases = emptyList(),
+                                guestAliases = command.aliases,
                                 guestDescription = description,
                             )
                             if (saved) {
-                                "Гость ${guest.name} подключён к сцене. Теперь он может отвечать в чате."
+                                done = true
+                                if (!pendingReply) {
+                                    notice = "Гость ${guest.name} подключён к сцене. Теперь он может отвечать в чате."
+                                }
                             } else {
-                                "Не удалось подключить гостя. Повторите попытку."
+                                notice = "Не удалось подключить гостя. Повторите попытку."
                             }
                         }
                     }
@@ -294,20 +307,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             guestAliases = emptyList(),
                             guestDescription = "",
                         )
-                        when {
+                        done = saved
+                        notice = when {
                             !saved -> "Не удалось отключить гостя. Повторите попытку."
                             oldName.isNotEmpty() -> "Гость $oldName отключён от сцены."
                             else -> "В сцене нет гостя."
                         }
                     }
                 }
-                db.insertMessage(characterId, ROLE_ASSISTANT, message)
-                message
+                val textNotice = notice
+                if (textNotice != null) {
+                    db.insertMessage(characterId, ROLE_ASSISTANT, textNotice)
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            null
+            finished = false
+            done = false
+            notice = null
+        }
+        if (!finished) {
+            _uiState.update { state -> state.copy(sendingIds = state.sendingIds - characterId) }
+            fail(characterId, ChatError("Не удалось выполнить команду. Повторите попытку."))
+            return false
+        }
+        if (pendingReply && done) {
+            // sendingIds остаётся: requestReply сам снимет флаг по завершении ответа.
+            refreshMessagesIfActive(characterId)
+            reloadCharacters()
+            return true
         }
         _uiState.update { state ->
             state.copy(
@@ -315,13 +344,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 errors = if (notice == null) state.errors else state.errors - characterId,
             )
         }
-        if (notice == null) {
-            fail(characterId, ChatError("Не удалось выполнить команду. Повторите попытку."))
-            return
-        }
         refreshMessagesIfActive(characterId)
         reloadCharacters()
         autoBackupIfAllowed()
+        return false
     }
 
     fun retry(characterId: Long) {
@@ -1482,7 +1508,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         db.insertMessage(characterId, ROLE_ASSISTANT, reply)
                     }
                 } else {
-                    val segments = splitGuestReply(reply, character)
+                    var segments = splitGuestReply(reply, character)
+                    // Если пользователь обращается к гостю, а модель забыла пометку имени,
+                    // весь ответ считаем репликой гостя.
+                    if (
+                        segments.none { it.isGuest } &&
+                        character.guestName.isNotBlank() &&
+                        replySpeaker(character, loadedHistory) == SceneSpeaker.GUEST
+                    ) {
+                        segments = listOf(ReplySegment(true, "${character.guestName.trim()}: ${reply.trim()}"))
+                    }
                     if (segments.isEmpty()) {
                         db.insertMessage(characterId, ROLE_ASSISTANT, reply, imagePath = replyImagePath)
                     } else {
