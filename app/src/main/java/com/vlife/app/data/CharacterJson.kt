@@ -76,7 +76,7 @@ object CharacterJson {
             .ifEmpty { vlife?.optString("guest_description").orEmpty() }
             .trim()
         val guestAliases = (parseStringArray(obj.optJSONArray("guest_aliases")) +
-            parseStringArray(vlife?.optJSONArray("guest_aliases")))
+            (vlife?.optJSONArray("guest_aliases")?.let { parseStringArray(it) } ?: emptyList()))
             .distinctBy { it.lowercase() }
 
         ImportedCharacter(
