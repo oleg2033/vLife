@@ -111,6 +111,8 @@ import com.vlife.app.data.Character
 import com.vlife.app.data.ChatError
 import com.vlife.app.data.ChatImageStore
 import com.vlife.app.data.ChatMessage
+import com.vlife.app.data.cleanGuestReply
+import com.vlife.app.data.guestSpeakerName
 import com.vlife.app.data.messagesCountText
 import com.vlife.app.ui.VLifePalette
 import com.vlife.app.ui.components.CharacterAvatar
@@ -750,6 +752,17 @@ private fun CharacterMessage(
     onRegenerate: () -> Unit,
     onContinue: (() -> Unit)?,
 ) {
+    val guestSpeaker = remember(message.content, character) {
+        guestSpeakerName(character, message.content)
+    }
+    val speakerName = guestSpeaker ?: character.name
+    val displayContent = remember(message.content, guestSpeaker) {
+        if (guestSpeaker != null) {
+            cleanGuestReply(message.content, guestSpeaker, character.guestAliases)
+        } else {
+            message.content
+        }
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -762,7 +775,7 @@ private fun CharacterMessage(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = character.name,
+                    text = speakerName,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -776,7 +789,7 @@ private fun CharacterMessage(
                     shape = RoundedCornerShape(50),
                 ) {
                     Text(
-                        text = AI_BADGE,
+                        text = if (guestSpeaker != null) "гость" else AI_BADGE,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -801,9 +814,9 @@ private fun CharacterMessage(
                 )
             }
         }
-        val rendered = remember(message.content) { italicNarration(message.content) }
+        val rendered = remember(displayContent) { italicNarration(displayContent) }
         Surface(
-            color = VLifePalette.BubbleAi,
+            color = if (guestSpeaker != null) VLifePalette.BubbleGuest else VLifePalette.BubbleAi,
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp),
             modifier = Modifier
@@ -823,12 +836,12 @@ private fun CharacterMessage(
                                 .heightIn(max = 360.dp)
                                 .clip(RoundedCornerShape(14.dp)),
                         )
-                        if (message.content.isNotBlank()) {
+                        if (displayContent.isNotBlank()) {
                             Spacer(Modifier.height(10.dp))
                         }
                     }
                 }
-                if (message.content.isNotBlank()) {
+                if (displayContent.isNotBlank()) {
                     Text(
                         text = rendered,
                         style = MaterialTheme.typography.bodyMedium,
@@ -1019,14 +1032,22 @@ fun italicNarration(text: String): AnnotatedString = buildAnnotatedString {
 
 @Composable
 private fun StreamingMessage(character: Character, text: String) {
-    val rendered = remember(text) { italicNarration(text) }
+    val guestSpeaker = remember(text, character) { guestSpeakerName(character, text) }
+    val displayText = remember(text, guestSpeaker) {
+        if (guestSpeaker != null) {
+            cleanGuestReply(text, guestSpeaker, character.guestAliases)
+        } else {
+            text
+        }
+    }
+    val rendered = remember(displayText) { italicNarration(displayText) }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(bottom = 6.dp),
         ) {
             Text(
-                text = character.name,
+                text = guestSpeaker ?: character.name,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -1036,7 +1057,7 @@ private fun StreamingMessage(character: Character, text: String) {
                 shape = RoundedCornerShape(50),
             ) {
                 Text(
-                    text = AI_BADGE,
+                    text = if (guestSpeaker != null) "гость" else AI_BADGE,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -1044,7 +1065,7 @@ private fun StreamingMessage(character: Character, text: String) {
             }
         }
         Surface(
-            color = VLifePalette.BubbleAi,
+            color = if (guestSpeaker != null) VLifePalette.BubbleGuest else VLifePalette.BubbleAi,
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier.fillMaxWidth(),

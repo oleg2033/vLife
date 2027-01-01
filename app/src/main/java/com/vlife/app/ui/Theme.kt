@@ -37,6 +37,7 @@ private val VLifeDarkColors = darkColorScheme(
 object VLifePalette {
     val BubbleUser = Color(0xFF2B5278)
     val BubbleAi = Color(0xFF182533)
+    val BubbleGuest = Color(0xFF1C2D2A)
     val InputField = Color(0xFF242F3D)
     val SendEnabled = Color(0xFF64A9E0)
     val SendEnabledIcon = Color(0xFFFFFFFF)

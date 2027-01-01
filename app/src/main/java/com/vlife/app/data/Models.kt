@@ -237,6 +237,7 @@ fun Character.systemInstruction(
     lorebook: List<LorebookEntry> = emptyList(),
     history: List<ChatMessage> = emptyList(),
     pinned: List<ChatMessage> = history.filter { it.pinned },
+    speakerOverride: SceneSpeaker? = null,
 ): String {
     val builder = StringBuilder()
     builder.append("Ты — персонаж по имени «${name.trim()}».")
@@ -311,7 +312,7 @@ fun Character.systemInstruction(
                 "Гость отвечает сам, коротко, 1–2 предложения, и его реплика в переписке помечена «$guest:». " +
                 "Не меняй пол, имя и роль пользователя: он тот, кто указан в разделе «Твой собеседник»."
         )
-        when (replySpeaker(this, history)) {
+        when (speakerOverride ?: replySpeaker(this, history)) {
             SceneSpeaker.GUEST -> {
                 builder.append("\n\nСейчас пользователь обращается к гостю $guest. ")
                 builder.append("Ответь только за гостя: одна короткая реплика (1–2 предложения) с пометкой «$guest:». ")
@@ -525,6 +526,9 @@ fun guestSystemInstruction(
     builder.append(" Пиши на русском языке, оставайся в образе и не упоминай, что ты ИИ или языковая модель.")
     builder.append(" Речь персонажа бери в кавычки, а описание действий и мыслей пиши без кавычек.")
     builder.append(" Отвечай коротко: 1–2 предложения.")
+    builder.append(" Твоя личность, возраст, характер и манера речи берутся только из твоей карточки выше. ")
+    builder.append("Держи свой тон, возраст и особенности речи из карточки (например, иронию или акцент) ")
+    builder.append("и не перенимай детский или чужой тон из реплик $mainName.")
 
     val personaName = host.userName.trim().ifBlank { "Пользователь" }
     val personaText = applyPlaceholders(host.userPersona.trim(), host)
@@ -552,8 +556,10 @@ fun guestSystemInstruction(
     }
 
     builder.append("\n\nТы — гость сцены. В сцене также есть $mainName и $personaName.")
-    builder.append(" В переписке реплики $mainName идут без твоей пометки, а твои прошлые реплики помечены «$guestName:».")
+    builder.append(" В переписке реплики $mainName помечены «$mainName:», а твои прошлые реплики — «$guestName:».")
+    builder.append(" Ты не $mainName: не пиши его слова, мысли, действия и биографию и не отвечай вместо него.")
     builder.append(" Сейчас говоришь только ты. Напиши одну реплику за $guestName.")
+    builder.append(" Не начинай реплику со своего имени и не ставь пометку «$guestName:» — её добавит приложение.")
     builder.append(" Не пиши реплики, мысли и действия за $mainName и за $personaName.")
     builder.append(" Не меняй имя, пол и роль пользователя: он тот, кто указан в разделе «Твой собеседник».")
 
@@ -576,6 +582,38 @@ fun guestPrompt(
     examples = parseDialogueExamples(guest.examples, guest),
 )
 
+/** Возвращает имя гостя, если сообщение начинается с его пометки «Имя:», иначе null. */
+fun guestSpeakerName(character: Character, content: String): String? {
+    val guest = character.guestName.trim()
+    if (guest.isEmpty()) return null
+    val names = (listOf(guest) + character.guestAliases).map { it.trim() }.filter { it.isNotEmpty() }
+    val text = content.trimStart()
+    for (raw in names) {
+        val escaped = Regex.escape(raw)
+        val match = Regex(
+            "^[*_~«»\"']*$escaped[*_~«»\"']*\\s*[:：][*_~«»\"']*\\s*",
+            RegexOption.IGNORE_CASE,
+        ).find(text)
+        if (match != null) return guest
+    }
+    return null
+}
+
+/**
+ * Готовит историю для запроса гостя: реплики основного персонажа получают
+ * его пометку имени, чтобы модель не путала свой голос с чужим.
+ */
+fun historyForGuest(history: List<ChatMessage>, character: Character): List<ChatMessage> {
+    val mainName = character.name.trim().ifBlank { "Персонаж" }
+    return history.map { message ->
+        if (!message.isUser && guestSpeakerName(character, message.content) == null) {
+            message.copy(content = "$mainName: ${message.content.trim()}")
+        } else {
+            message
+        }
+    }
+}
+
 /** Убирает из ответа гостя пометку имени в начале: «Артём: » и т. п. */
 fun cleanGuestReply(reply: String, guestName: String, aliases: List<String> = emptyList()): String {
     val text = reply.trim()
@@ -594,6 +632,8 @@ fun cleanGuestReply(reply: String, guestName: String, aliases: List<String> = em
     }
     return text
 }
+
+
 
 /** Часть ответа модели от имени одного персонажа. */
 data class ReplySegment(val isGuest: Boolean, val content: String)
@@ -638,12 +678,14 @@ fun splitGuestReply(reply: String, character: Character): List<ReplySegment> {
             else -> append(false, line.trimStart())
         }
     }
-    return segments.mapNotNull { (isGuest, sb) ->
+    val parts = segments.mapNotNull { (isGuest, sb) ->
         val body = sb.toString().trim()
         if (body.isEmpty()) return@mapNotNull null
         val content = if (isGuest) "$guest: $body" else body
         ReplySegment(isGuest, content)
     }
+    // Если реплики смешались, сначала идёт основной персонаж, потом гость.
+    return parts.sortedBy { it.isGuest }
 }
 
 /** Возвращает текст после имени говорящего, если строка начинается с имени. */
@@ -685,8 +727,9 @@ private val GUEST_NAME_ENDINGS = setOf(
 fun Character.buildPrompt(
     lorebook: List<LorebookEntry> = emptyList(),
     history: List<ChatMessage> = emptyList(),
+    speakerOverride: SceneSpeaker? = null,
 ): PromptParts {
-    val system = systemInstruction(lorebook, history)
+    val system = systemInstruction(lorebook, history, speakerOverride = speakerOverride)
 
     val fewShot = ArrayList<PromptMessage>()
     fewShot.addAll(parseDialogueExamples(examples, this))

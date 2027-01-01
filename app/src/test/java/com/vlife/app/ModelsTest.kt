@@ -19,6 +19,8 @@ import com.vlife.app.data.cleanGuestReply
 import com.vlife.app.data.findGuestCharacter
 import com.vlife.app.data.guestAddressed
 import com.vlife.app.data.guestPrompt
+import com.vlife.app.data.guestSpeakerName
+import com.vlife.app.data.historyForGuest
 import com.vlife.app.data.parseGuestCommand
 import com.vlife.app.data.replySpeaker
 import com.vlife.app.data.splitGuestReply
@@ -479,6 +481,65 @@ class ModelsTest {
         assertEquals("Привет, Олег!", cleanGuestReply("Артём: Привет, Олег!", "Артём", listOf("Тёма")))
         assertEquals("Привет!", cleanGuestReply("**Тёма:** Привет!", "Артём", listOf("Тёма")))
         assertEquals("Просто текст", cleanGuestReply("Просто текст", "Артём"))
+    }
+
+    @Test
+    fun guestPromptKeepsOwnVoiceAndCard() {
+        val host = guestCharacter()
+        val card = Character(
+            id = 2,
+            name = "Артемий",
+            slogan = "Модельер из Милана, 41 год.",
+            description = "Старший брат Саньки. Взрослый, ироничный, с лёгким итальянским акцентом.",
+            greeting = "Привет.",
+            avatar = "✨",
+            author = "vLife",
+            isBuiltin = false,
+        )
+        val prompt = guestPrompt(card, host, history = listOf(userMessage(1, "Артемий, как дела?")))
+        assertTrue(prompt.system.contains("Твоя личность, возраст, характер и манера речи берутся только из твоей карточки"))
+        assertTrue(prompt.system.contains("не перенимай детский или чужой тон"))
+        assertTrue(prompt.system.contains("Ты не Санька"))
+        assertTrue(prompt.system.contains("Модельер из Милана, 41 год"))
+        assertTrue(prompt.system.contains("Взрослый, ироничный, с лёгким итальянским акцентом"))
+    }
+
+    @Test
+    fun guestSpeakerNameDetectsGuestAndAlias() {
+        val character = guestCharacter()
+        assertEquals("Артём", guestSpeakerName(character, "Артём: Привет!"))
+        assertEquals("Артём", guestSpeakerName(character, "**Тёма:** Привет!"))
+        assertEquals(null, guestSpeakerName(character, "«Привет!» — улыбнулся Санька."))
+    }
+
+    @Test
+    fun historyForGuestLabelsMainCharacterLines() {
+        val character = guestCharacter()
+        val history = listOf(
+            userMessage(1, "Привет!"),
+            assistantMessage(2, "«Привет!» — улыбнулся Санька."),
+            assistantMessage(3, "Артём: Здравствуй."),
+        )
+        val prepared = historyForGuest(history, character)
+        assertEquals("Привет!", prepared[0].content)
+        assertEquals("Санька: «Привет!» — улыбнулся Санька.", prepared[1].content)
+        assertEquals("Артём: Здравствуй.", prepared[2].content)
+    }
+
+    @Test
+    fun mixedGuestReplyPutsMainCharacterFirst() {
+        val character = guestCharacter()
+        val parts = splitGuestReply(
+            "Артём: Здравствуй, Олег.\nСанька: «Привет!» — улыбнулся Санька.",
+            character,
+        )
+        assertEquals(
+            listOf(
+                ReplySegment(false, "«Привет!» — улыбнулся Санька."),
+                ReplySegment(true, "Артём: Здравствуй, Олег."),
+            ),
+            parts,
+        )
     }
 
     @Test
