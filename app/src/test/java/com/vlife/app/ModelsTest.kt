@@ -15,8 +15,10 @@ import com.vlife.app.data.compactDescription
 import com.vlife.app.data.GuestCommand
 import com.vlife.app.data.ReplySegment
 import com.vlife.app.data.SceneSpeaker
+import com.vlife.app.data.cleanGuestReply
 import com.vlife.app.data.findGuestCharacter
 import com.vlife.app.data.guestAddressed
+import com.vlife.app.data.guestPrompt
 import com.vlife.app.data.parseGuestCommand
 import com.vlife.app.data.replySpeaker
 import com.vlife.app.data.splitGuestReply
