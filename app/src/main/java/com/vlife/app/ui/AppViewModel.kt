@@ -953,6 +953,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         streamingCharacterId = if (state.streamingCharacterId == id) null else state.streamingCharacterId,
                         streamingText = if (state.streamingCharacterId == id) "" else state.streamingText,
                         streamingSpeaker = if (state.streamingCharacterId == id) "" else state.streamingSpeaker,
+                        participants = if (wasActive) emptyList() else state.participants.filter { it.id != id },
                         variants = if (wasActive) emptyList() else state.variants,
                         variantIndex = if (wasActive) 0 else state.variantIndex,
                     )
@@ -1521,6 +1522,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val updatedMessages = withContext(Dispatchers.IO) {
                     if (_uiState.value.activeCharacterId == characterId) db.getMessages(characterId) else null
                 }
+                val updatedParticipants = withContext(Dispatchers.IO) {
+                    if (_uiState.value.activeCharacterId == characterId) db.getParticipantCharacters(characterId) else null
+                }
                 _uiState.update { state ->
                     val wasStreaming = state.streamingCharacterId == characterId
                     state.copy(
@@ -1529,6 +1533,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         streamingCharacterId = if (wasStreaming) null else state.streamingCharacterId,
                         streamingText = if (wasStreaming) "" else state.streamingText,
                         streamingSpeaker = if (wasStreaming) "" else state.streamingSpeaker,
+                        participants = if (updatedParticipants != null && state.activeCharacterId == characterId) {
+                            updatedParticipants
+                        } else {
+                            state.participants
+                        },
                         messages = if (updatedMessages != null && state.activeCharacterId == characterId) {
                             updatedMessages
                         } else {
@@ -1799,6 +1808,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     errors = state.errors - characterId,
                     streamingCharacterId = if (wasStreaming) null else state.streamingCharacterId,
                     streamingText = if (wasStreaming) "" else state.streamingText,
+                    streamingSpeaker = if (wasStreaming) "" else state.streamingSpeaker,
                     messages = if (updatedMessages != null && state.activeCharacterId == characterId) {
                         updatedMessages
                     } else {
@@ -1858,9 +1868,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val extra = participants.filter { it.id != host.id }
         val initialHistory = withContext(Dispatchers.IO) { db.getMessages(chatId) }
         if (continueMode) {
+            val fresh = withContext(Dispatchers.IO) { db.getParticipantCharacters(chatId) }
+                .filter { it.id != host.id }
             val last = initialHistory.lastOrNull()
             val speaker = if (last != null && !last.isUser) {
-                participantSpeaker(extra, last.content) ?: host
+                participantSpeaker(fresh, last.content) ?: host
             } else {
                 host
             }
@@ -1869,7 +1881,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 chatId = chatId,
                 speaker = speaker,
                 host = host,
-                participants = extra,
+                participants = fresh,
                 lorebook = lorebook,
                 config = config,
                 history = initialHistory,
@@ -1877,15 +1889,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
             return
         }
+        // Если в режиме «по имени» никто не назван, отвечает основной персонаж.
         val responders = groupResponders(host, extra, initialHistory).ifEmpty { listOf(host) }
-        responders.forEach { speaker ->
+        for (speaker in responders) {
+            if (chatId in stopRequested) throw GenerationStoppedException()
+            // Участников могли добавить или убрать, пока печатался ответ.
+            val fresh = withContext(Dispatchers.IO) { db.getParticipantCharacters(chatId) }
+                .filter { it.id != host.id }
+            val activeSpeaker = if (speaker.id == host.id) {
+                host
+            } else {
+                fresh.firstOrNull { it.id == speaker.id } ?: continue
+            }
             val history = withContext(Dispatchers.IO) { db.getMessages(chatId) }
-            _uiState.update { state -> state.copy(streamingSpeaker = speaker.name, streamingText = "") }
+            _uiState.update { state ->
+                if (state.streamingCharacterId == chatId) {
+                    state.copy(streamingSpeaker = activeSpeaker.name, streamingText = "")
+                } else {
+                    state
+                }
+            }
             generateGroupSpeakerReply(
                 chatId = chatId,
-                speaker = speaker,
+                speaker = activeSpeaker,
                 host = host,
-                participants = extra,
+                participants = fresh,
                 lorebook = lorebook,
                 config = config,
                 history = history,
@@ -2092,6 +2120,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     errors = state.errors - characterId,
                     streamingCharacterId = if (wasStreaming) null else state.streamingCharacterId,
                     streamingText = if (wasStreaming) "" else state.streamingText,
+                    streamingSpeaker = if (wasStreaming) "" else state.streamingSpeaker,
                     messages = if (updatedMessages != null && state.activeCharacterId == characterId) {
                         updatedMessages
                     } else {

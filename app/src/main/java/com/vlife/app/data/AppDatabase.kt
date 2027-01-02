@@ -578,24 +578,6 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 db.update("characters", values, "id = ?", arrayOf(id.toString()))
                 updated = false
             }
-            // Участники группового чата: ищем карточки по именам.
-            db.delete("chat_participants", "chat_id = ?", arrayOf(id.toString()))
-            data.participants.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-                .forEachIndexed { index, participantName ->
-                    val participantId = db.rawQuery(
-                        "SELECT id FROM characters WHERE name = ? AND id != ? ORDER BY id LIMIT 1",
-                        arrayOf(participantName, id.toString()),
-                    ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
-                    if (participantId != null) {
-                        val values = ContentValues().apply {
-                            put("chat_id", id)
-                            put("character_id", participantId)
-                            put("position", index)
-                            put("created_at", System.currentTimeMillis())
-                        }
-                        db.insertWithOnConflict("chat_participants", null, values, SQLiteDatabase.CONFLICT_IGNORE)
-                    }
-                }
             data.lorebook.forEach { entry ->
                 insertLorebookRow(db, id, entry)
             }
@@ -931,6 +913,34 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         } finally {
             db.endTransaction()
         }
+    }
+
+    /** Ищет карточку по имени и автору (для сопоставления при импорте). */
+    fun findCharacterId(name: String, author: String): Long? {
+        val safeName = name.trim()
+        if (safeName.isEmpty()) return null
+        val safeAuthor = author.ifBlank { BUILT_IN_AUTHOR }
+        return readableDatabase.rawQuery(
+            "SELECT id FROM characters WHERE name = ? AND author = ? ORDER BY id LIMIT 1",
+            arrayOf(safeName, safeAuthor),
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+    }
+
+    /**
+     * Заменяет участников чата по именам карточек. Имена, которых нет в базе,
+     * пропускаются. Нужен после импорта, когда все карточки уже созданы.
+     */
+    fun replaceParticipantsByName(chatId: Long, names: List<String>): Boolean {
+        val ids = ArrayList<Long>()
+        names.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            .forEach { participantName ->
+                val participantId = readableDatabase.rawQuery(
+                    "SELECT id FROM characters WHERE name = ? AND id != ? ORDER BY id LIMIT 1",
+                    arrayOf(participantName, chatId.toString()),
+                ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+                if (participantId != null && participantId !in ids) ids.add(participantId)
+            }
+        return replaceParticipants(chatId, ids)
     }
 
     /** Сохраняет режим группового чата: по очереди или по имени. */

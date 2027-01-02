@@ -25,7 +25,6 @@ import com.vlife.app.data.Character
 import com.vlife.app.data.GROUP_MODE_ADDRESSED
 import com.vlife.app.data.GROUP_MODE_ORDER
 import com.vlife.app.ui.components.CharacterAvatar
-import com.vlife.app.ui.components.CharacterAvatar
 
 @Composable
 fun GroupParticipantsScreen(

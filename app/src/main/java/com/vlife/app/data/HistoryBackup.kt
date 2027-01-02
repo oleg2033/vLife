@@ -47,8 +47,11 @@ data class BackupCharacter(
     val guestDescription: String = "",
     /** Режим группового чата: по очереди или по имени. */
     val groupMode: String = GROUP_MODE_ORDER,
-    /** Имена участников группового чата (кроме основного персонажа). */
-    val participants: List<String> = emptyList(),
+    /**
+     * Имена участников группового чата (кроме основного персонажа).
+     * null — в старой копии поля нет; тогда текущих участников не меняем.
+     */
+    val participants: List<String>? = null,
 )
 
 data class ImportSummary(
@@ -127,11 +130,25 @@ object HistoryBackup {
         }
         var added = 0
         var updated = 0
+        val imported = ArrayList<BackupCharacter>()
         characters.forEach { character ->
             when (db.importCharacterBackup(character)) {
-                0 -> added++
-                1 -> updated++
+                0 -> {
+                    added++
+                    imported.add(character)
+                }
+                1 -> {
+                    updated++
+                    imported.add(character)
+                }
             }
+        }
+        // Участников связываем вторым проходом: карточка участника может
+        // идти в файле после чата, к которому её добавляли.
+        imported.forEach { character ->
+            val names = character.participants ?: return@forEach
+            val chatId = db.findCharacterId(character.name, character.author) ?: return@forEach
+            db.replaceParticipantsByName(chatId, names)
         }
         if (added == 0 && updated == 0) {
             throw IllegalStateException("Не удалось загрузить историю из файла.")
@@ -305,7 +322,11 @@ object HistoryBackup {
                     guestDescription = obj.optString("guestDescription"),
                     groupMode = obj.optString("groupMode").takeIf { it == GROUP_MODE_ADDRESSED }
                         ?: GROUP_MODE_ORDER,
-                    participants = parseStringArray(obj.optJSONArray("participants")),
+                    participants = if (obj.has("participants")) {
+                        parseStringArray(obj.optJSONArray("participants"))
+                    } else {
+                        null
+                    },
                 ),
             )
         }
