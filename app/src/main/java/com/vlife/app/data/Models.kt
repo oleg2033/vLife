@@ -135,6 +135,8 @@ data class Character(
     val guestDescription: String = "",
     /** Режим группового чата: по очереди или по имени. */
     val groupMode: String = GROUP_MODE_ORDER,
+    /** Сколько участников отвечают за один ход; 0 — все. */
+    val groupRoundLimit: Int = 0,
 )
 
 /** Связь персонажа-участника с чатом (групповой чат). */
@@ -143,6 +145,10 @@ data class ChatParticipant(
     val chatId: Long,
     val characterId: Long,
     val position: Int,
+    /** Личная заметка участника о событиях чата. */
+    val note: String = "",
+    /** Участвует ли участник в очереди ответов (false — пауза). */
+    val inQueue: Boolean = true,
 )
 
 data class LorebookEntry(
@@ -207,6 +213,10 @@ data class ChatMessage(
     val pinned: Boolean = false,
     /** Оценка ответа: 1 — нравится, -1 — не нравится, 0 — без оценки. */
     val feedback: Int = 0,
+    /** Карточка персонажа, которая написала сообщение (0 — не записано). */
+    val speakerId: Long = 0L,
+    /** Имя говорящего на момент отправки: нужно после удаления карточки. */
+    val speakerName: String = "",
 ) {
     val isUser: Boolean get() = role == ROLE_USER
 }
@@ -643,13 +653,38 @@ fun historyForGroup(
     participants: List<Character>,
 ): List<ChatMessage> {
     val mainName = host.name.trim().ifBlank { "Персонаж" }
+    val participantIds = participants.map { it.id }.toSet()
     return history.map { message ->
-        if (!message.isUser && participantSpeaker(participants, message.content) == null) {
+        if (message.isUser) return@map message
+        // Записанный говорящий надёжнее пометки в тексте: карточку могли переименовать.
+        if (message.speakerId != 0L) {
+            if (message.speakerId == host.id) {
+                message.copy(content = "$mainName: ${message.content.trim()}")
+            } else if (message.speakerId in participantIds) {
+                message
+            } else {
+                message
+            }
+        } else if (participantSpeaker(participants, message.content) == null) {
             message.copy(content = "$mainName: ${message.content.trim()}")
         } else {
             message
         }
     }
+}
+
+/** Слово-ответ, которым участник пропускает свой ход. */
+const val PASS_TURN_TOKEN = "ПРОПУСК"
+
+/**
+ * Ответил ли участник «ПРОПУСК»: тогда реплика не сохраняется, ход идёт дальше.
+ * Допускаются кавычки, скобки, звёздочки, точка и регистр.
+ */
+fun isPassTurnReply(reply: String): Boolean {
+    val cleaned = reply.trim().trim('*', '_', '~', '"', '\'', '«', '»', '(', ')', '[', ']', '.', '!', '…', ' ')
+    return cleaned.equals(PASS_TURN_TOKEN, ignoreCase = true) ||
+        cleaned.equals("ПАСС", ignoreCase = true) ||
+        cleaned.equals("SKIP", ignoreCase = true)
 }
 
 /**
@@ -684,6 +719,8 @@ fun groupSystemInstruction(
     participants: List<Character>,
     lorebook: List<LorebookEntry> = emptyList(),
     history: List<ChatMessage> = emptyList(),
+    speakerNote: String = "",
+    allowPassTurn: Boolean = false,
 ): String {
     val builder = StringBuilder()
     val speakerName = speaker.name.trim().ifBlank { "Персонаж" }
@@ -736,6 +773,12 @@ fun groupSystemInstruction(
         }
     }
 
+    val noteText = speakerNote.trim()
+    if (noteText.isNotBlank()) {
+        builder.append("\n\nТвоя личная заметка о прошлых событиях этого чата (помни её, но не пересказывай без повода):\n")
+        builder.append(noteText.take(MAX_MEMORY_CHARS))
+    }
+
     val all = listOf(host) + participants.filter { it.id != host.id }
     val others = all.filter { it.id != speaker.id }
     if (others.isNotEmpty()) {
@@ -746,6 +789,9 @@ fun groupSystemInstruction(
     }
     builder.append("\n\nСейчас говоришь только ты. Напиши одну реплику за $speakerName.")
     builder.append(" Не начинай реплику со своего имени и не ставь пометку «$speakerName:» — её добавит приложение.")
+    if (allowPassTurn) {
+        builder.append(" Если в этой сцене тебе нечего сказать или ты не участвуешь в разговоре, ответь одним словом $PASS_TURN_TOKEN без пояснений — тогда твоя реплика не появится.")
+    }
     builder.append(" Не меняй имя, пол и роль пользователя: он тот, кто указан в разделе «Твой собеседник».")
 
     val note = applyPlaceholders(speaker.postHistory.trim(), speaker)
@@ -763,8 +809,10 @@ fun groupPrompt(
     participants: List<Character>,
     lorebook: List<LorebookEntry> = emptyList(),
     history: List<ChatMessage> = emptyList(),
+    speakerNote: String = "",
+    allowPassTurn: Boolean = false,
 ): PromptParts = PromptParts(
-    system = groupSystemInstruction(speaker, host, participants, lorebook, history),
+    system = groupSystemInstruction(speaker, host, participants, lorebook, history, speakerNote, allowPassTurn),
     examples = parseDialogueExamples(speaker.examples, speaker),
 )
 

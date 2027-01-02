@@ -43,7 +43,8 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 guest_name TEXT NOT NULL DEFAULT '',
                 guest_aliases TEXT NOT NULL DEFAULT '[]',
                 guest_description TEXT NOT NULL DEFAULT '',
-                group_mode TEXT NOT NULL DEFAULT 'order'
+                group_mode TEXT NOT NULL DEFAULT 'order',
+                group_round_limit INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -58,6 +59,8 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 image_file_id TEXT NOT NULL DEFAULT '',
                 pinned INTEGER NOT NULL DEFAULT 0,
                 feedback INTEGER NOT NULL DEFAULT 0,
+                speaker_id INTEGER NOT NULL DEFAULT 0,
+                speaker_name TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL,
                 FOREIGN KEY(character_id) REFERENCES characters(id) ON DELETE CASCADE
             )
@@ -78,6 +81,8 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 chat_id INTEGER NOT NULL,
                 character_id INTEGER NOT NULL,
                 position INTEGER NOT NULL DEFAULT 0,
+                note TEXT NOT NULL DEFAULT '',
+                in_queue INTEGER NOT NULL DEFAULT 1,
                 created_at INTEGER NOT NULL,
                 UNIQUE(chat_id, character_id),
                 FOREIGN KEY(chat_id) REFERENCES characters(id) ON DELETE CASCADE,
@@ -162,6 +167,13 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         if (oldVersion < 13) {
             addColumnIfMissing(db, "characters", "group_mode", "TEXT NOT NULL DEFAULT 'order'")
             createParticipantsTable(db)
+        }
+        if (oldVersion < 14) {
+            addColumnIfMissing(db, "characters", "group_round_limit", "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(db, "messages", "speaker_id", "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(db, "messages", "speaker_name", "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(db, "chat_participants", "note", "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(db, "chat_participants", "in_queue", "INTEGER NOT NULL DEFAULT 1")
         }
     }
 
@@ -316,12 +328,16 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         role: String,
         content: String,
         imagePath: String = "",
+        speakerId: Long = 0L,
+        speakerName: String = "",
     ): Long {
         val values = ContentValues().apply {
             put("character_id", characterId)
             put("role", role)
             put("content", content)
             put("image_path", imagePath)
+            put("speaker_id", speakerId)
+            put("speaker_name", speakerName)
             put("created_at", System.currentTimeMillis())
         }
         return writableDatabase.insertOrThrow("messages", null, values)
@@ -404,6 +420,8 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             put("image_file_id", message.imageFileId)
             put("pinned", if (message.pinned) 1 else 0)
             put("feedback", message.feedback)
+            put("speaker_id", message.speakerId)
+            put("speaker_name", message.speakerName)
             put("created_at", message.createdAt)
         }
         return writableDatabase.insertWithOnConflict(
@@ -590,6 +608,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     createdAt = message.createdAt,
                     pinned = message.pinned,
                     imagePath = message.imagePath,
+                    speakerName = message.speakerName,
                 )
             }
             db.setTransactionSuccessful()
@@ -639,7 +658,10 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
     /**
      * Удаляет последний ответ персонажа, чтобы запросить новый вариант.
      */
-    fun deleteLastAssistantMessage(characterId: Long): Boolean {
+    fun deleteLastAssistantMessage(characterId: Long): Boolean = deleteLastAssistantMessageInfo(characterId) != null
+
+    /** Удаляет последний ответ персонажа и возвращает его (нужен для перегенерации). */
+    fun deleteLastAssistantMessageInfo(characterId: Long): ChatMessage? {
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -655,12 +677,13 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             ).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(1) to cursor.getLong(0) else null
             }
-            if (last == null || last.first != ROLE_ASSISTANT) return false
+            if (last == null || last.first != ROLE_ASSISTANT) return null
+            val deleted = getMessage(last.second)
             val lastPaths = collectImagePaths(db, "id = ?", arrayOf(last.second.toString()))
             db.delete("messages", "id = ?", arrayOf(last.second.toString()))
             deleteImageFiles(lastPaths)
             db.setTransactionSuccessful()
-            return true
+            return deleted
         } finally {
             db.endTransaction()
         }
@@ -858,7 +881,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         val result = ArrayList<ChatParticipant>()
         readableDatabase.query(
             "chat_participants",
-            arrayOf("id", "chat_id", "character_id", "position"),
+            arrayOf("id", "chat_id", "character_id", "position", "note", "in_queue"),
             "chat_id = ?",
             arrayOf(chatId.toString()),
             null,
@@ -872,6 +895,8 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                         chatId = cursor.getLong(1),
                         characterId = cursor.getLong(2),
                         position = cursor.getInt(3),
+                        note = cursor.getString(4).orEmpty(),
+                        inQueue = cursor.getInt(5) != 0,
                     ),
                 )
             }
@@ -880,16 +905,35 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
     }
 
     /** Карточки участников группового чата (без основного персонажа чата). */
-    fun getParticipantCharacters(chatId: Long): List<Character> =
+    fun getParticipantCharacters(chatId: Long, queuedOnly: Boolean = false): List<Character> =
         getParticipants(chatId)
+            .filter { !queuedOnly || it.inQueue }
             .mapNotNull { participant -> getCharacter(participant.characterId) }
             .filter { it.id != chatId }
 
-    /** Заменяет список участников чата. Основной персонаж чата в список не входит. */
+    /** Личная заметка участника в этом чате. */
+    fun getParticipantNote(chatId: Long, characterId: Long): String =
+        getParticipants(chatId).firstOrNull { it.characterId == characterId }?.note.orEmpty()
+
+    /** Заменяет список участников чата. Заметки и пауза старых участников сохраняются. */
     fun replaceParticipants(chatId: Long, characterIds: List<Long>): Boolean {
         val db = writableDatabase
         db.beginTransaction()
         try {
+            val saved = HashMap<Long, Pair<String, Boolean>>()
+            db.query(
+                "chat_participants",
+                arrayOf("character_id", "note", "in_queue"),
+                "chat_id = ?",
+                arrayOf(chatId.toString()),
+                null,
+                null,
+                null,
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    saved[cursor.getLong(0)] = cursor.getString(1).orEmpty() to (cursor.getInt(2) != 0)
+                }
+            }
             db.delete("chat_participants", "chat_id = ?", arrayOf(chatId.toString()))
             val now = System.currentTimeMillis()
             characterIds.filter { it != chatId }.distinct().forEachIndexed { index, characterId ->
@@ -898,10 +942,13 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     arrayOf(characterId.toString()),
                 ).use { it.moveToFirst() }
                 if (!exists) return@forEachIndexed
+                val old = saved[characterId]
                 val values = ContentValues().apply {
                     put("chat_id", chatId)
                     put("character_id", characterId)
                     put("position", index)
+                    put("note", old?.first.orEmpty())
+                    put("in_queue", if (old?.second == false) 0 else 1)
                     put("created_at", now)
                 }
                 db.insertWithOnConflict("chat_participants", null, values, SQLiteDatabase.CONFLICT_REPLACE)
@@ -913,6 +960,34 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         } finally {
             db.endTransaction()
         }
+    }
+
+    /** Сохраняет личную заметку участника чата. */
+    fun updateParticipantNote(chatId: Long, characterId: Long, note: String): Boolean {
+        val values = ContentValues().apply { put("note", note.trim()) }
+        return writableDatabase.update(
+            "chat_participants",
+            values,
+            "chat_id = ? AND character_id = ?",
+            arrayOf(chatId.toString(), characterId.toString()),
+        ) > 0
+    }
+
+    /** Ставит участника в очередь ответов или на паузу. */
+    fun setParticipantInQueue(chatId: Long, characterId: Long, inQueue: Boolean): Boolean {
+        val values = ContentValues().apply { put("in_queue", if (inQueue) 1 else 0) }
+        return writableDatabase.update(
+            "chat_participants",
+            values,
+            "chat_id = ? AND character_id = ?",
+            arrayOf(chatId.toString(), characterId.toString()),
+        ) > 0
+    }
+
+    /** Сохраняет лимит участников, которые отвечают за один ход (0 — все). */
+    fun updateGroupRoundLimit(chatId: Long, limit: Int): Boolean {
+        val values = ContentValues().apply { put("group_round_limit", limit.coerceIn(0, 12)) }
+        return writableDatabase.update("characters", values, "id = ?", arrayOf(chatId.toString())) > 0
     }
 
     /** Ищет карточку по имени и автору (для сопоставления при импорте). */
@@ -1074,6 +1149,8 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         createdAt: Long = System.currentTimeMillis(),
         pinned: Boolean = false,
         imagePath: String = "",
+        speakerId: Long = 0L,
+        speakerName: String = "",
     ): Long {
         val values = ContentValues().apply {
             put("character_id", characterId)
@@ -1081,6 +1158,8 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             put("content", content)
             put("image_path", imagePath)
             put("pinned", if (pinned) 1 else 0)
+            put("speaker_id", speakerId)
+            put("speaker_name", speakerName)
             put("created_at", createdAt)
         }
         return db.insertOrThrow("messages", null, values)
@@ -1127,6 +1206,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         guestAliases = decodeKeys(getString(getColumnIndexOrThrow("guest_aliases"))),
         guestDescription = getString(getColumnIndexOrThrow("guest_description")),
         groupMode = getString(getColumnIndexOrThrow("group_mode")).ifBlank { GROUP_MODE_ORDER },
+        groupRoundLimit = getInt(getColumnIndexOrThrow("group_round_limit")).coerceAtLeast(0),
     )
 
     private fun Cursor.toMessage(): ChatMessage = ChatMessage(
@@ -1139,6 +1219,8 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         imageFileId = getString(getColumnIndexOrThrow("image_file_id")),
         pinned = getInt(getColumnIndexOrThrow("pinned")) == 1,
         feedback = getInt(getColumnIndexOrThrow("feedback")),
+        speakerId = getInt(getColumnIndexOrThrow("speaker_id")).toLong(),
+        speakerName = getString(getColumnIndexOrThrow("speaker_name")),
     )
 
     private fun Cursor.toLorebookEntry(): LorebookEntry = LorebookEntry(
@@ -1156,7 +1238,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
 
     companion object {
         private const val DB_NAME = "vlife.db"
-        private const val DB_VERSION = 13
+        private const val DB_VERSION = 14
 
         private val CHARACTER_COLUMNS = arrayOf(
             "id",
@@ -1183,9 +1265,11 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             "guest_aliases",
             "guest_description",
             "group_mode",
+            "group_round_limit",
         )
         private val MESSAGE_COLUMNS = arrayOf(
             "id", "character_id", "role", "content", "created_at", "image_path", "image_file_id", "pinned", "feedback",
+            "speaker_id", "speaker_name",
         )
         private val LOREBOOK_COLUMNS = arrayOf(
             "id", "character_id", "title", "keys", "content",

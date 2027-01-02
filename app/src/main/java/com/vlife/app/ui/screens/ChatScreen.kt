@@ -393,6 +393,7 @@ fun ChatScreen(
                                     CharacterMessage(
                                         message = message,
                                         character = character,
+                                        characters = characters,
                                         participants = participants,
                                         showActions = isLastAssistant && !isSending,
                                         feedback = message.feedback,
@@ -756,6 +757,7 @@ private fun UserMessage(message: ChatMessage, onMenu: () -> Unit) {
 private fun CharacterMessage(
     message: ChatMessage,
     character: Character,
+    characters: List<Character> = emptyList(),
     participants: List<Character> = emptyList(),
     showActions: Boolean,
     feedback: Int?,
@@ -767,24 +769,46 @@ private fun CharacterMessage(
     onRegenerate: () -> Unit,
     onContinue: (() -> Unit)?,
 ) {
-    val groupSpeaker = remember(message.content, participants) {
-        participantSpeaker(participants, message.content)
+    // Сохранённый говорящий важнее пометки в тексте: карточку могли переименовать или удалить.
+    val storedSpeaker = if (message.speakerId != 0L && message.speakerId != character.id) {
+        characters.firstOrNull { it.id == message.speakerId }
+    } else {
+        null
     }
-    val legacyGuest = if (participants.isEmpty()) {
+    val storedName = message.speakerName.trim()
+    val removedSpeaker = if (
+        storedSpeaker == null &&
+        storedName.isNotEmpty() &&
+        !storedName.equals(character.name.trim(), ignoreCase = true)
+    ) {
+        storedName
+    } else {
+        null
+    }
+    val groupSpeaker = storedSpeaker ?: if (removedSpeaker == null) {
+        remember(message.content, participants) {
+            participantSpeaker(participants, message.content)
+        }
+    } else {
+        null
+    }
+    val legacyGuest = if (participants.isEmpty() && storedSpeaker == null && removedSpeaker == null) {
         remember(message.content, character) { guestSpeakerName(character, message.content) }
     } else {
         null
     }
-    val speakerCharacter = groupSpeaker ?: character
-    val speakerName = groupSpeaker?.name ?: (legacyGuest ?: character.name)
-    val displayContent = remember(message.content, groupSpeaker, legacyGuest) {
+    val speakerCharacter = storedSpeaker ?: groupSpeaker ?: character
+    val speakerName = storedSpeaker?.name ?: removedSpeaker ?: groupSpeaker?.name ?: (legacyGuest ?: character.name)
+    val displayContent = remember(message.content, storedSpeaker, removedSpeaker, groupSpeaker, legacyGuest) {
         when {
+            storedSpeaker != null -> cleanGuestReply(message.content, storedSpeaker.name)
+            removedSpeaker != null -> cleanGuestReply(message.content, removedSpeaker)
             groupSpeaker != null -> cleanGuestReply(message.content, groupSpeaker.name)
             legacyGuest != null -> cleanGuestReply(message.content, legacyGuest, character.guestAliases)
             else -> message.content
         }
     }
-    val isGuestLike = groupSpeaker != null || legacyGuest != null
+    val isGuestLike = groupSpeaker != null || storedSpeaker != null || removedSpeaker != null || legacyGuest != null
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

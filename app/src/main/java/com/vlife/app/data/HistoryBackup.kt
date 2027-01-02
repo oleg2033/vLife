@@ -19,6 +19,8 @@ data class BackupMessage(
     val pinned: Boolean,
     /** Ссылка (путь) к файлу изображения на устройстве. Сам файл в копию не входит. */
     val imagePath: String = "",
+    /** Имя говорящего в групповом чате (нужно, если карточки уже нет). */
+    val speakerName: String = "",
 )
 
 /** Персонаж со всей перепиской и Lorebook в резервной копии истории. */
@@ -211,6 +213,14 @@ object HistoryBackup {
                 messageObj.put("createdAt", message.createdAt)
                 messageObj.put("pinned", message.pinned)
                 messageObj.put("imagePath", message.imagePath)
+                val speakerName = message.speakerName.trim().ifBlank {
+                    if (message.speakerId != 0L && message.speakerId != character.id) {
+                        db.getCharacter(message.speakerId)?.name.orEmpty()
+                    } else {
+                        ""
+                    }
+                }
+                messageObj.put("speakerName", speakerName)
                 messagesArray.put(messageObj)
             }
             characterObj.put("messages", messagesArray)
@@ -294,6 +304,7 @@ object HistoryBackup {
                                 .takeIf { it > 0L } ?: System.currentTimeMillis(),
                             pinned = message.optBoolean("pinned", false),
                             imagePath = message.optString("imagePath"),
+                            speakerName = message.optString("speakerName"),
                         ),
                     )
                 }

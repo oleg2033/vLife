@@ -1512,7 +1512,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
             // Рисование по команде ((OOC: Make photo)) или ((OOC: Make pic)).
             val drawMode = drawCommandMode(loadedHistory.lastOrNull { it.isUser }?.content.orEmpty())
-            val participants = withContext(Dispatchers.IO) { db.getParticipantCharacters(characterId) }
+            val participants = withContext(Dispatchers.IO) {
+                db.getParticipantCharacters(characterId, queuedOnly = true)
+            }
             // Групповой чат: несколько участников отвечают отдельными запросами.
             if (drawMode == null && participants.isNotEmpty()) {
                 _uiState.update { state ->
@@ -1868,8 +1870,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val extra = participants.filter { it.id != host.id }
         val initialHistory = withContext(Dispatchers.IO) { db.getMessages(chatId) }
         if (continueMode) {
-            val fresh = withContext(Dispatchers.IO) { db.getParticipantCharacters(chatId) }
-                .filter { it.id != host.id }
+            val fresh = withContext(Dispatchers.IO) {
+                db.getParticipantCharacters(chatId, queuedOnly = true)
+            }.filter { it.id != host.id }
             val last = initialHistory.lastOrNull()
             val speaker = if (last != null && !last.isUser) {
                 participantSpeaker(fresh, last.content) ?: host
@@ -1894,8 +1897,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         for (speaker in responders) {
             if (chatId in stopRequested) throw GenerationStoppedException()
             // Участников могли добавить или убрать, пока печатался ответ.
-            val fresh = withContext(Dispatchers.IO) { db.getParticipantCharacters(chatId) }
-                .filter { it.id != host.id }
+            val fresh = withContext(Dispatchers.IO) {
+                db.getParticipantCharacters(chatId, queuedOnly = true)
+            }.filter { it.id != host.id }
             val activeSpeaker = if (speaker.id == host.id) {
                 host
             } else {
@@ -1991,6 +1995,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 chatId,
                 ROLE_ASSISTANT,
                 if (isHost) cleaned else "${speaker.name.trim()}: $cleaned",
+                speakerId = speaker.id,
+                speakerName = speaker.name.trim(),
             )
         }
         try {
