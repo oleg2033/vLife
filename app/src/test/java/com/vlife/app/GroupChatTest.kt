@@ -9,6 +9,7 @@ import com.vlife.app.data.ROLE_ASSISTANT
 import com.vlife.app.data.ROLE_USER
 import com.vlife.app.data.groupPrompt
 import com.vlife.app.data.groupResponders
+import com.vlife.app.data.groupRespondersOrHost
 import com.vlife.app.data.historyForGroup
 import com.vlife.app.data.isPassTurnReply
 import com.vlife.app.data.participantSpeaker
@@ -143,5 +144,32 @@ class GroupChatTest {
         val artem = card(2, "Артём")
         val prompt = groupPrompt(artem, host, listOf(artem), history = listOf(user(1, "Привет")))
         assertTrue(prompt.system.contains("Вечер, кофейня у вокзала."))
+        assertTrue(prompt.system.contains("Общая сцена"))
+    }
+
+    @Test
+    fun addressedModeFallsBackToHost() {
+        val host = card(1, "Санька").copy(groupMode = GROUP_MODE_ADDRESSED)
+        val artem = card(2, "Артём")
+        val responders = groupRespondersOrHost(host, listOf(artem), listOf(user(1, "Как дела?")))
+        assertEquals(listOf(1L), responders.map { it.id })
+        val named = groupRespondersOrHost(host, listOf(artem), listOf(user(1, "Артём, как дела?")))
+        assertEquals(listOf(2L), named.map { it.id })
+    }
+
+    @Test
+    fun participantNoteChangesPrompt() {
+        val host = card(1, "Санька")
+        val artem = card(2, "Артём")
+        val without = groupPrompt(artem, host, listOf(artem), history = listOf(user(1, "Привет")))
+        val withNote = groupPrompt(
+            artem,
+            host,
+            listOf(artem),
+            history = listOf(user(1, "Привет")),
+            speakerNote = "Лена уехала в город.",
+        )
+        assertFalse(without.system.contains("Лена уехала в город."))
+        assertTrue(withNote.system.contains("Лена уехала в город."))
     }
 }

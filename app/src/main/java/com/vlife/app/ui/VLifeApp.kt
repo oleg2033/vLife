@@ -390,6 +390,8 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     character = character,
                     characters = state.characters,
                     participants = if (state.activeCharacterId == character.id) state.participants else emptyList(),
+                    participantNotes = if (state.activeCharacterId == character.id) state.participantNotes else emptyMap(),
+                    participantsPaused = if (state.activeCharacterId == character.id) state.participantsPaused else emptySet(),
                     onBack = { goBack() },
                     onToggleParticipant = { candidate ->
                         if (state.participants.any { it.id == candidate.id }) {
@@ -399,6 +401,10 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                         }
                     },
                     onMove = { id, delta -> viewModel.moveParticipant(character.id, id, delta) },
+                    onMoveTo = { id, index -> viewModel.moveParticipantTo(character.id, id, index) },
+                    onToggleQueue = { id, inQueue -> viewModel.setParticipantInQueue(character.id, id, inQueue) },
+                    onSaveNote = { id, note -> viewModel.saveParticipantNote(character.id, id, note) },
+                    onRoundLimitChange = { limit -> viewModel.setGroupRoundLimit(character.id, limit) },
                     onModeChange = { mode -> viewModel.setGroupMode(character.id, mode) },
                 )
             }

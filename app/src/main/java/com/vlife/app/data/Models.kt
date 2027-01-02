@@ -710,6 +710,15 @@ fun groupResponders(
 }
 
 /**
+ * Кто отвечает в групповом чате; если не назван никто, отвечает основной персонаж.
+ */
+fun groupRespondersOrHost(
+    host: Character,
+    participants: List<Character>,
+    history: List<ChatMessage>,
+): List<Character> = groupResponders(host, participants, history).ifEmpty { listOf(host) }
+
+/**
  * Системная инструкция для участника группового чата. У каждого участника
  * своя карточка, а сцена, память, лорбук и история — общие.
  */
@@ -747,7 +756,7 @@ fun groupSystemInstruction(
 
     val sceneText = applyPlaceholders(host.scene.trim(), host)
     if (sceneText.isNotBlank()) {
-        builder.append("\n\nНачальная сцена:\n")
+        builder.append("\n\nОбщая сцена этого группового чата (одна для всех участников):\n")
         builder.append(sceneText.take(MAX_SCENE_CHARS))
     }
 

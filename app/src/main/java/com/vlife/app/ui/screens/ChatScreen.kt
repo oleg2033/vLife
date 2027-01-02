@@ -422,7 +422,7 @@ fun ChatScreen(
                                     }
                                 } else {
                                     item(key = "typing_indicator") {
-                                        TypingIndicator(character)
+                                        TypingIndicator(character, streamingSpeaker)
                                     }
                                 }
                             }
@@ -801,7 +801,14 @@ private fun CharacterMessage(
     val speakerName = storedSpeaker?.name ?: removedSpeaker ?: groupSpeaker?.name ?: (legacyGuest ?: character.name)
     val displayContent = remember(message.content, storedSpeaker, removedSpeaker, groupSpeaker, legacyGuest) {
         when {
-            storedSpeaker != null -> cleanGuestReply(message.content, storedSpeaker.name)
+            storedSpeaker != null -> {
+                val once = cleanGuestReply(message.content, storedSpeaker.name)
+                if (storedName.isNotEmpty() && !storedName.equals(storedSpeaker.name.trim(), ignoreCase = true)) {
+                    cleanGuestReply(once, storedName)
+                } else {
+                    once
+                }
+            }
             removedSpeaker != null -> cleanGuestReply(message.content, removedSpeaker)
             groupSpeaker != null -> cleanGuestReply(message.content, groupSpeaker.name)
             legacyGuest != null -> cleanGuestReply(message.content, legacyGuest, character.guestAliases)
@@ -1142,14 +1149,15 @@ private fun StreamingMessage(
 }
 
 @Composable
-private fun TypingIndicator(character: Character) {
+private fun TypingIndicator(character: Character, speakerName: String = "") {
+    val shownName = speakerName.trim().ifBlank { character.name }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(bottom = 6.dp),
         ) {
             Text(
-                text = character.name,
+                text = shownName,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
             )

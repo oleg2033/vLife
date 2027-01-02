@@ -24,7 +24,9 @@ import com.vlife.app.data.findGuestCharacter
 import com.vlife.app.data.guestPrompt
 import com.vlife.app.data.groupPrompt
 import com.vlife.app.data.groupResponders
+import com.vlife.app.data.groupRespondersOrHost
 import com.vlife.app.data.historyForGroup
+import com.vlife.app.data.isPassTurnReply
 import com.vlife.app.data.historyForGuest
 import com.vlife.app.data.nameAddressed
 import com.vlife.app.data.participantSpeaker
@@ -58,6 +60,8 @@ import com.vlife.app.network.OpenAiCompatibleClient
 import com.vlife.app.network.drawCommandMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -107,6 +111,10 @@ data class AppUiState(
     val streamingText: String = "",
     val streamingSpeaker: String = "",
     val participants: List<Character> = emptyList(),
+    /** Личные заметки участников текущего чата (id карточки → заметка). */
+    val participantNotes: Map<Long, String> = emptyMap(),
+    /** Участники текущего чата, которые стоят на паузе вне очереди. */
+    val participantsPaused: Set<Long> = emptySet(),
     /** Черновики и прикреплённые картинки, сохранённые по персонажам. */
     val drafts: Map<Long, String> = emptyMap(),
     val pendingImages: Map<Long, String> = emptyMap(),
@@ -134,6 +142,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Не даёт двум автосохранениям одновременно писать один и тот же файл. */
     private val backupMutex = Mutex()
+
+    /** Выполняет правки участников по одной, чтобы быстрые нажатия не терялись. */
+    private val participantEditMutex = Mutex()
+
+    /** Активные задачи ответа: нужны, чтобы «Стоп» сразу отменял запрос. */
+    private val activeReplyJobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
 
     /** Персонажи, для которых пользователь нажал «Остановить ответ». */
     private val stopRequested: MutableSet<Long> =
@@ -193,14 +207,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) { ensureGreeting(characterId) }
-        val loadedParticipants = withContext(Dispatchers.IO) { db.getParticipantCharacters(characterId) }
+            val participantState = withContext(Dispatchers.IO) { loadParticipantState(characterId) }
             _uiState.update { state ->
                 if (state.activeCharacterId != characterId) return@update state
                 val canApply = characterId !in state.sendingIds || loaded.size >= state.messages.size
                 state.copy(
                     messages = if (canApply) loaded else state.messages,
                     messagesLoading = false,
-                    participants = loadedParticipants,
+                    participants = participantState.characters,
+                    participantNotes = participantState.notes,
+                    participantsPaused = participantState.paused,
                 )
             }
             refreshVariants(characterId)
@@ -210,25 +226,55 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Сохраняет черновик сообщения для персонажа. */
 
-    private fun updateParticipantsState(chatId: Long, updated: List<Character>?) {
-        if (updated == null) return
-        _uiState.update { state -> if (state.activeCharacterId == chatId) state.copy(participants = updated) else state }
+    private data class ParticipantState(
+        val characters: List<Character>,
+        val notes: Map<Long, String>,
+        val paused: Set<Long>,
+    )
+
+    private fun loadParticipantState(chatId: Long): ParticipantState {
+        val rows = db.getParticipants(chatId)
+        val characters = rows
+            .mapNotNull { participant -> db.getCharacter(participant.characterId) }
+            .filter { it.id != chatId }
+        return ParticipantState(
+            characters = characters,
+            notes = rows.associate { it.characterId to it.note },
+            paused = rows.filter { !it.inQueue }.map { it.characterId }.toSet(),
+        )
+    }
+
+    private fun updateParticipantsState(chatId: Long, state: ParticipantState?) {
+        if (state == null) return
+        _uiState.update { ui ->
+            if (ui.activeCharacterId == chatId) {
+                ui.copy(
+                    participants = state.characters,
+                    participantNotes = state.notes,
+                    participantsPaused = state.paused,
+                )
+            } else {
+                ui
+            }
+        }
     }
 
     fun addParticipant(chatId: Long, characterId: Long) {
         viewModelScope.launch {
-            val updated = try {
-                withContext(Dispatchers.IO) {
-                    val current = db.getParticipantCharacters(chatId).map { it.id }
-                    if (characterId in current || characterId == chatId) return@withContext null
-                    val next = current + characterId
-                    if (!db.replaceParticipants(chatId, next)) return@withContext null
-                    db.getParticipantCharacters(chatId)
+            val updated = participantEditMutex.withLock {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val current = db.getParticipantCharacters(chatId).map { it.id }
+                        if (characterId in current || characterId == chatId) return@withContext null
+                        val next = current + characterId
+                        if (!db.replaceParticipants(chatId, next)) return@withContext null
+                        loadParticipantState(chatId)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
             }
             updateParticipantsState(chatId, updated)
             if (updated != null) {
@@ -240,18 +286,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeParticipant(chatId: Long, characterId: Long) {
         viewModelScope.launch {
-            val updated = try {
-                withContext(Dispatchers.IO) {
-                    val current = db.getParticipantCharacters(chatId).map { it.id }
-                    val next = current - characterId
-                    if (next == current) return@withContext null
-                    if (!db.replaceParticipants(chatId, next)) return@withContext null
-                    db.getParticipantCharacters(chatId)
+            val updated = participantEditMutex.withLock {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val current = db.getParticipantCharacters(chatId).map { it.id }
+                        val next = current - characterId
+                        if (next == current) return@withContext null
+                        if (!db.replaceParticipants(chatId, next)) return@withContext null
+                        loadParticipantState(chatId)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
             }
             updateParticipantsState(chatId, updated)
             if (updated != null) {
@@ -263,21 +311,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveParticipant(chatId: Long, characterId: Long, delta: Int) {
         viewModelScope.launch {
-            val updated = try {
-                withContext(Dispatchers.IO) {
-                    val current = db.getParticipantCharacters(chatId).map { it.id }
-                    val index = current.indexOf(characterId)
-                    if (index < 0) return@withContext null
-                    val target = (index + delta).coerceIn(0, current.lastIndex)
-                    if (target == index) return@withContext null
-                    val next = current.toMutableList().apply { add(target, removeAt(index)) }
-                    if (!db.replaceParticipants(chatId, next)) return@withContext null
-                    db.getParticipantCharacters(chatId)
+            val updated = participantEditMutex.withLock {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val current = db.getParticipantCharacters(chatId).map { it.id }
+                        val index = current.indexOf(characterId)
+                        if (index < 0) return@withContext null
+                        val target = (index + delta).coerceIn(0, current.lastIndex)
+                        if (target == index) return@withContext null
+                        val next = current.toMutableList().apply { add(target, removeAt(index)) }
+                        if (!db.replaceParticipants(chatId, next)) return@withContext null
+                        loadParticipantState(chatId)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
             }
             updateParticipantsState(chatId, updated)
             if (updated != null) {
@@ -287,16 +337,106 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Переставляет участника на новую позицию (для перетаскивания). */
+    fun moveParticipantTo(chatId: Long, characterId: Long, targetIndex: Int) {
+        viewModelScope.launch {
+            val updated = participantEditMutex.withLock {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val current = db.getParticipantCharacters(chatId).map { it.id }
+                        val index = current.indexOf(characterId)
+                        if (index < 0) return@withContext null
+                        val target = targetIndex.coerceIn(0, current.lastIndex)
+                        if (target == index) return@withContext null
+                        val next = current.toMutableList().apply { add(target, removeAt(index)) }
+                        if (!db.replaceParticipants(chatId, next)) return@withContext null
+                        loadParticipantState(chatId)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            updateParticipantsState(chatId, updated)
+            if (updated != null) {
+                reloadCharacters()
+                autoBackupIfAllowed()
+            }
+        }
+    }
+
+    /** Ставит участника в очередь или на паузу (пауза не удаляет его из чата). */
+    fun setParticipantInQueue(chatId: Long, characterId: Long, inQueue: Boolean) {
+        viewModelScope.launch {
+            val updated = participantEditMutex.withLock {
+                try {
+                    withContext(Dispatchers.IO) {
+                        if (!db.setParticipantInQueue(chatId, characterId, inQueue)) return@withContext null
+                        loadParticipantState(chatId)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            updateParticipantsState(chatId, updated)
+            if (updated != null) autoBackupIfAllowed()
+        }
+    }
+
+    /** Сохраняет личную заметку участника для его ответов. */
+    fun saveParticipantNote(chatId: Long, characterId: Long, note: String) {
+        viewModelScope.launch {
+            val updated = participantEditMutex.withLock {
+                try {
+                    withContext(Dispatchers.IO) {
+                        if (!db.updateParticipantNote(chatId, characterId, note)) return@withContext null
+                        loadParticipantState(chatId)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            updateParticipantsState(chatId, updated)
+            if (updated != null) autoBackupIfAllowed()
+        }
+    }
+
     fun setGroupMode(chatId: Long, mode: String) {
         viewModelScope.launch {
-            val saved = try {
-                withContext(Dispatchers.IO) { db.updateGroupMode(chatId, mode) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                false
+            val saved = participantEditMutex.withLock {
+                try {
+                    withContext(Dispatchers.IO) { db.updateGroupMode(chatId, mode) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
             }
             if (saved) reloadCharacters()
+        }
+    }
+
+    /** Сколько участников отвечают за один ход; 0 — все. */
+    fun setGroupRoundLimit(chatId: Long, limit: Int) {
+        viewModelScope.launch {
+            val saved = participantEditMutex.withLock {
+                try {
+                    withContext(Dispatchers.IO) { db.updateGroupRoundLimit(chatId, limit) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            if (saved) {
+                reloadCharacters()
+                autoBackupIfAllowed()
+            }
         }
     }
     fun updateDraft(characterId: Long, text: String) {
@@ -482,17 +622,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     errors = it.errors - characterId,
                 )
             }
+            var regenerateSpeakerId: Long? = null
             try {
-                val messages = withContext(Dispatchers.IO) {
+                val result = withContext(Dispatchers.IO) {
                     val existing = db.getMessages(characterId)
                     val last = existing.lastOrNull()
+                    var speakerId: Long? = null
                     if (last != null && !last.isUser) {
                         val prevUser = existing.lastOrNull { it.isUser && it.id < last.id }
                         db.addVariant(characterId, prevUser?.id ?: -1L, last.content)
-                        db.deleteLastAssistantMessage(characterId)
+                        val participants = db.getParticipantCharacters(characterId, queuedOnly = true)
+                        if (participants.isNotEmpty()) {
+                            val deleted = db.deleteLastAssistantMessageInfo(characterId)
+                            val stored = deleted?.speakerId?.takeIf { it != 0L }
+                            val fromPrefix = participantSpeaker(participants, deleted?.content.orEmpty())?.id
+                            speakerId = stored ?: fromPrefix
+                        } else {
+                            db.deleteLastAssistantMessage(characterId)
+                        }
                     }
-                    db.getMessages(characterId)
+                    speakerId to db.getMessages(characterId)
                 }
+                regenerateSpeakerId = result.first
+                val messages = result.second
                 _uiState.update { state ->
                     if (state.activeCharacterId == characterId) state.copy(messages = messages) else state
                 }
@@ -502,14 +654,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 fail(characterId, ChatError("Не удалось обновить ответ. Повторите попытку."))
                 return@launch
             }
-            requestReply(characterId)
+            requestReply(characterId, regenerateSpeakerId = regenerateSpeakerId)
         }
     }
 
-    /** Останавливает печатающийся ответ. Напечатанная часть сохраняется в чат. */
+    /** Останавливает печатающийся ответ сразу: запрос к модели отменяется. */
     fun stopGeneration(characterId: Long) {
         if (characterId in _uiState.value.sendingIds) {
             stopRequested.add(characterId)
+            activeReplyJobs[characterId]?.cancel()
         }
     }
 
@@ -1487,9 +1640,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun requestReply(characterId: Long, continueMode: Boolean = false) {
+    private suspend fun requestReply(
+        characterId: Long,
+        continueMode: Boolean = false,
+        regenerateSpeakerId: Long? = null,
+    ) {
         val streamed = StringBuilder()
         var stopped = false
+        val replyJob = currentCoroutineContext()[Job]
+        if (replyJob != null) activeReplyJobs[characterId] = replyJob
         try {
             val config = resolveConfig()
             if (config.error != null) {
@@ -1520,7 +1679,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { state ->
                     state.copy(streamingCharacterId = characterId, streamingText = "")
                 }
-                requestGroupReply(character, participants, lorebook, config, continueMode)
+                requestGroupReply(character, participants, lorebook, config, continueMode, regenerateSpeakerId)
                 val updatedMessages = withContext(Dispatchers.IO) {
                     if (_uiState.value.activeCharacterId == characterId) db.getMessages(characterId) else null
                 }
@@ -1842,6 +2001,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             fail(characterId, ChatError(GENERIC_ERROR))
         } finally {
             stopRequested.remove(characterId)
+            if (replyJob != null) activeReplyJobs.remove(characterId, replyJob)
             _uiState.update { state ->
                 if (characterId in state.sendingIds) {
                     state.copy(sendingIds = state.sendingIds - characterId)
@@ -1865,6 +2025,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lorebook: List<LorebookEntry>,
         config: ApiConfig,
         continueMode: Boolean,
+        regenerateSpeakerId: Long? = null,
     ) {
         val chatId = host.id
         val extra = participants.filter { it.id != host.id }
@@ -1892,11 +2053,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
             return
         }
-        // Если в режиме «по имени» никто не назван, отвечает основной персонаж.
-        val responders = groupResponders(host, extra, initialHistory).ifEmpty { listOf(host) }
+        // Перегенерация в группе: новый ответ пишет только тот, чей ответ убрали.
+        val responders = if (regenerateSpeakerId != null) {
+            val fresh = withContext(Dispatchers.IO) {
+                db.getParticipantCharacters(chatId, queuedOnly = true)
+            }.filter { it.id != host.id }
+            if (regenerateSpeakerId == host.id) {
+                listOf(host)
+            } else {
+                listOfNotNull(fresh.firstOrNull { it.id == regenerateSpeakerId }) + listOf(host)
+            }.take(1)
+        } else {
+            val all = groupRespondersOrHost(host, extra, initialHistory)
+            // Лимит хода: сколько участников (включая основного) отвечают за раз.
+            val limit = host.groupRoundLimit
+            if (limit > 0) all.take(limit) else all
+        }
+        var spoke = false
         for (speaker in responders) {
             if (chatId in stopRequested) throw GenerationStoppedException()
-            // Участников могли добавить или убрать, пока печатался ответ.
+            // Участников могли добавить, убрать или поставить на паузу, пока печатался ответ.
             val fresh = withContext(Dispatchers.IO) {
                 db.getParticipantCharacters(chatId, queuedOnly = true)
             }.filter { it.id != host.id }
@@ -1918,6 +2094,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 speaker = activeSpeaker,
                 host = host,
                 participants = fresh,
+                lorebook = lorebook,
+                config = config,
+                history = history,
+                continueNote = false,
+            )
+            spoke = true
+        }
+        // Все названные участники ушли из группы, пока шёл ответ: отвечает основной персонаж.
+        if (!spoke && regenerateSpeakerId == null && chatId !in stopRequested) {
+            val history = withContext(Dispatchers.IO) { db.getMessages(chatId) }
+            _uiState.update { state ->
+                if (state.streamingCharacterId == chatId) {
+                    state.copy(streamingSpeaker = host.name, streamingText = "")
+                } else {
+                    state
+                }
+            }
+            generateGroupSpeakerReply(
+                chatId = chatId,
+                speaker = host,
+                host = host,
+                participants = emptyList(),
                 lorebook = lorebook,
                 config = config,
                 history = history,
@@ -1960,7 +2158,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             prepared
         }
-        var prompt = groupPrompt(speaker, host, extra, lorebook, prepared)
+        val speakerNote = withContext(Dispatchers.IO) { db.getParticipantNote(chatId, speaker.id) }
+        var prompt = groupPrompt(
+            speaker = speaker,
+            host = host,
+            participants = extra,
+            lorebook = lorebook,
+            history = prepared,
+            speakerNote = speakerNote,
+            allowPassTurn = !continueNote && extra.isNotEmpty(),
+        )
         if (continueNote) {
             prompt = prompt.copy(
                 tail = listOf(prompt.tail.trim(), CONTINUE_NOTE).filter { it.isNotBlank() }.joinToString("\n\n"),
@@ -1982,6 +2189,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         fun save(partial: String) {
             val raw = partial.trim()
             if (raw.isEmpty()) return
+            // Участник пропустил ход: реплика не сохраняется, очередь идёт дальше.
+            if (!continueNote && isPassTurnReply(raw)) return
             val cleaned = cleanGuestReply(raw, speaker.name.trim()).ifBlank { raw }
             val isHost = speaker.id == host.id
             if (continueNote) {
@@ -2021,7 +2230,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             recordUsage(result.usage)
-            withContext(Dispatchers.IO) { save(result.content) }
+            if (continueNote || !isPassTurnReply(result.content)) {
+                withContext(Dispatchers.IO) { save(result.content) }
+            }
         } catch (e: GenerationStoppedException) {
             withContext(NonCancellable) { withContext(Dispatchers.IO) { save(streamed.toString()) } }
             throw e
