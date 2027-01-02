@@ -9,6 +9,10 @@ const val AI_BADGE = "vLife"
 const val PLACEMENT_SYSTEM = "system"
 const val PLACEMENT_TAIL = "tail"
 
+/** Режим группового чата: участники отвечают по очереди или те, кого позвали по имени. */
+const val GROUP_MODE_ORDER = "order"
+const val GROUP_MODE_ADDRESSED = "addressed"
+
 const val DEFAULT_LOREBOOK_ORDER = 100
 const val DEFAULT_LOREBOOK_SCAN_DEPTH = 4
 const val MAX_LOREBOOK_SCAN_DEPTH = 20
@@ -129,6 +133,16 @@ data class Character(
     val guestAliases: List<String> = emptyList(),
     /** Краткое описание гостя: характер и роль в сцене. */
     val guestDescription: String = "",
+    /** Режим группового чата: по очереди или по имени. */
+    val groupMode: String = GROUP_MODE_ORDER,
+)
+
+/** Связь персонажа-участника с чатом (групповой чат). */
+data class ChatParticipant(
+    val id: Long,
+    val chatId: Long,
+    val characterId: Long,
+    val position: Int,
 )
 
 data class LorebookEntry(
@@ -366,7 +380,7 @@ fun guestAddressed(character: Character, history: List<ChatMessage>): Boolean {
 }
 
 /** Встречается ли имя в тексте с учётом русских падежей и обращений. */
-private fun nameAddressed(name: String, text: String): Boolean {
+fun nameAddressed(name: String, text: String): Boolean {
     val lowerName = name.trim().lowercase()
     if (lowerName.isEmpty()) return false
     val words = Regex("[a-zа-яё]+").findAll(text.lowercase()).map { it.value }.toList()
@@ -598,6 +612,161 @@ fun guestSpeakerName(character: Character, content: String): String? {
     }
     return null
 }
+
+/**
+ * Возвращает участника группового чата, если сообщение начинается с его
+ * пометки «Имя:», иначе null. Список участников — без основного персонажа чата.
+ */
+fun participantSpeaker(participants: List<Character>, content: String): Character? {
+    val text = content.trimStart()
+    if (text.isEmpty()) return null
+    for (participant in participants) {
+        val name = participant.name.trim()
+        if (name.isEmpty()) continue
+        val escaped = Regex.escape(name)
+        val match = Regex(
+            "^[*_~«»\"']*$escaped[*_~«»\"']*\\s*[:：][*_~«»\"']*\\s*",
+            RegexOption.IGNORE_CASE,
+        ).find(text)
+        if (match != null) return participant
+    }
+    return null
+}
+
+/**
+ * Готовит историю для группового запроса: реплики основного персонажа
+ * получают его пометку имени, чтобы модель не путала голоса.
+ */
+fun historyForGroup(
+    history: List<ChatMessage>,
+    host: Character,
+    participants: List<Character>,
+): List<ChatMessage> {
+    val mainName = host.name.trim().ifBlank { "Персонаж" }
+    return history.map { message ->
+        if (!message.isUser && participantSpeaker(participants, message.content) == null) {
+            message.copy(content = "$mainName: ${message.content.trim()}")
+        } else {
+            message
+        }
+    }
+}
+
+/**
+ * Кто отвечает в групповом чате: по очереди (основной персонаж и участники)
+ * или те, кого пользователь назвал по имени. Пустой список — никто не назван.
+ */
+fun groupResponders(
+    host: Character,
+    participants: List<Character>,
+    history: List<ChatMessage>,
+): List<Character> {
+    if (participants.isEmpty()) return emptyList()
+    val lastUser = history.lastOrNull { it.isUser }?.content ?: return emptyList()
+    if (host.groupMode == GROUP_MODE_ADDRESSED) {
+        val named = participants.filter { nameAddressed(it.name, lastUser) }
+        val hostNamed = nameAddressed(host.name, lastUser)
+        return buildList {
+            if (hostNamed) add(host)
+            addAll(named)
+        }
+    }
+    return listOf(host) + participants
+}
+
+/**
+ * Системная инструкция для участника группового чата. У каждого участника
+ * своя карточка, а сцена, память, лорбук и история — общие.
+ */
+fun groupSystemInstruction(
+    speaker: Character,
+    host: Character,
+    participants: List<Character>,
+    lorebook: List<LorebookEntry> = emptyList(),
+    history: List<ChatMessage> = emptyList(),
+): String {
+    val builder = StringBuilder()
+    val speakerName = speaker.name.trim().ifBlank { "Персонаж" }
+    builder.append("Ты — персонаж по имени «$speakerName».")
+    val compact = compactDescription(speaker.description)
+    if (compact.isNotBlank()) {
+        builder.append(" $compact")
+    }
+    if (speaker.slogan.isNotBlank()) {
+        builder.append(" Кратко о персонаже: ${speaker.slogan.trim()}.")
+    }
+    builder.append(" Пиши на русском языке, оставайся в образе и не упоминай, что ты ИИ или языковая модель.")
+    builder.append(" Речь персонажа бери в кавычки, а описание действий и мыслей пиши без кавычек.")
+    builder.append(" Твоя личность, возраст, характер и манера речи берутся только из твоей карточки выше.")
+    builder.append(" Отвечай коротко: 1–4 предложения.")
+    builder.append(" Не пиши реплики, мысли и действия за пользователя и за других персонажей.")
+
+    val personaName = host.userName.trim().ifBlank { "Пользователь" }
+    val personaText = applyPlaceholders(host.userPersona.trim(), host)
+    if (host.userName.isNotBlank() || personaText.isNotBlank()) {
+        builder.append("\n\nТвой собеседник: $personaName.")
+        if (personaText.isNotBlank()) builder.append(" ").append(personaText.take(MAX_USER_PERSONA_CHARS))
+    }
+
+    val sceneText = applyPlaceholders(host.scene.trim(), host)
+    if (sceneText.isNotBlank()) {
+        builder.append("\n\nНачальная сцена:\n")
+        builder.append(sceneText.take(MAX_SCENE_CHARS))
+    }
+
+    val pinnedText = history.filter { it.pinned && it.content.isNotBlank() }.takeLast(MAX_PINNED_MESSAGES)
+    if (pinnedText.isNotEmpty()) {
+        builder.append("\n\nВажные моменты, которые пользователь закрепил в переписке (помни о них):")
+        pinnedText.forEach { message ->
+            builder.append("\n— ${message.content.trim().take(MAX_PINNED_CHARS)}")
+        }
+    }
+
+    val memoryText = host.memory.trim()
+    if (memoryText.isNotBlank()) {
+        builder.append("\n\nПамять о прошлых событиях этого диалога (учитывай её, но не пересказывай без повода):\n")
+        builder.append(memoryText.take(MAX_MEMORY_CHARS))
+    }
+
+    val active = activeLorebookEntries(lorebook, history)
+    if (active.isNotEmpty()) {
+        builder.append("\n\nСведения о персонаже и мире (используй, когда это уместно):")
+        active.forEach { entry ->
+            builder.append("\n— ${entry.title.trim().ifBlank { "Запись" }}: ${entry.content.trim()}")
+        }
+    }
+
+    val all = listOf(host) + participants.filter { it.id != host.id }
+    val others = all.filter { it.id != speaker.id }
+    if (others.isNotEmpty()) {
+        val names = others.joinToString(", ") { it.name.trim() }
+        builder.append("\n\nЭто групповой чат. Вместе с тобой в нём участвуют: $names и пользователь $personaName.")
+        builder.append(" В переписке реплики каждого персонажа помечены его именем «Имя:».")
+        builder.append(" Ты — $speakerName. Не пиши за других участников и не отвечай вместо них.")
+    }
+    builder.append("\n\nСейчас говоришь только ты. Напиши одну реплику за $speakerName.")
+    builder.append(" Не начинай реплику со своего имени и не ставь пометку «$speakerName:» — её добавит приложение.")
+    builder.append(" Не меняй имя, пол и роль пользователя: он тот, кто указан в разделе «Твой собеседник».")
+
+    val note = applyPlaceholders(speaker.postHistory.trim(), speaker)
+    if (note.isNotBlank()) {
+        builder.append("\n\nНапоминание перед ответом:\n")
+        builder.append(note.take(MAX_POST_HISTORY_CHARS))
+    }
+    return builder.toString()
+}
+
+/** Собирает запрос для участника группового чата. */
+fun groupPrompt(
+    speaker: Character,
+    host: Character,
+    participants: List<Character>,
+    lorebook: List<LorebookEntry> = emptyList(),
+    history: List<ChatMessage> = emptyList(),
+): PromptParts = PromptParts(
+    system = groupSystemInstruction(speaker, host, participants, lorebook, history),
+    examples = parseDialogueExamples(speaker.examples, speaker),
+)
 
 /**
  * Готовит историю для запроса гостя: реплики основного персонажа получают

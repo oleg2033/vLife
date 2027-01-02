@@ -45,6 +45,10 @@ data class BackupCharacter(
     val guestName: String = "",
     val guestAliases: List<String> = emptyList(),
     val guestDescription: String = "",
+    /** Режим группового чата: по очереди или по имени. */
+    val groupMode: String = GROUP_MODE_ORDER,
+    /** Имена участников группового чата (кроме основного персонажа). */
+    val participants: List<String> = emptyList(),
 )
 
 data class ImportSummary(
@@ -161,6 +165,11 @@ object HistoryBackup {
             characterObj.put("guestName", character.guestName)
             characterObj.put("guestAliases", JSONArray(character.guestAliases))
             characterObj.put("guestDescription", character.guestDescription)
+            characterObj.put("groupMode", character.groupMode)
+            characterObj.put(
+                "participants",
+                JSONArray(db.getParticipantCharacters(character.id).map { it.name }),
+            )
 
             val lorebookArray = JSONArray()
             db.getLorebook(character.id).forEach { entry ->
@@ -294,6 +303,9 @@ object HistoryBackup {
                     guestName = obj.optString("guestName"),
                     guestAliases = parseStringArray(obj.optJSONArray("guestAliases")),
                     guestDescription = obj.optString("guestDescription"),
+                    groupMode = obj.optString("groupMode").takeIf { it == GROUP_MODE_ADDRESSED }
+                        ?: GROUP_MODE_ORDER,
+                    participants = parseStringArray(obj.optJSONArray("participants")),
                 ),
             )
         }

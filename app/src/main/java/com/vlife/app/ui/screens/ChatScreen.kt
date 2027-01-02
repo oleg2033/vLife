@@ -113,6 +113,7 @@ import com.vlife.app.data.ChatImageStore
 import com.vlife.app.data.ChatMessage
 import com.vlife.app.data.cleanGuestReply
 import com.vlife.app.data.guestSpeakerName
+import com.vlife.app.data.participantSpeaker
 import com.vlife.app.data.messagesCountText
 import com.vlife.app.ui.VLifePalette
 import com.vlife.app.ui.components.CharacterAvatar
@@ -132,6 +133,8 @@ fun ChatScreen(
     isSending: Boolean,
     error: ChatError?,
     streamingText: String,
+    streamingSpeaker: String = "",
+    participants: List<Character> = emptyList(),
     variants: List<String>,
     variantIndex: Int,
     draft: String,
@@ -154,6 +157,7 @@ fun ChatScreen(
     onSelectModel: (String?) -> Unit,
     onRefreshModels: () -> Unit,
     onOpenLorebook: () -> Unit,
+    onOpenParticipants: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenPrompt: () -> Unit,
     onEdit: () -> Unit,
@@ -389,6 +393,7 @@ fun ChatScreen(
                                     CharacterMessage(
                                         message = message,
                                         character = character,
+                                        participants = participants,
                                         showActions = isLastAssistant && !isSending,
                                         feedback = message.feedback,
                                         variants = if (isLastAssistant) variants else emptyList(),
@@ -407,7 +412,12 @@ fun ChatScreen(
                             if (isSending) {
                                 if (streamingText.isNotBlank()) {
                                     item(key = "streaming_message") {
-                                        StreamingMessage(character = character, text = streamingText)
+                                        StreamingMessage(
+                                            character = character,
+                                            text = streamingText,
+                                            streamingSpeaker = streamingSpeaker,
+                                            participants = participants,
+                                        )
                                     }
                                 } else {
                                     item(key = "typing_indicator") {
@@ -490,6 +500,10 @@ fun ChatScreen(
                     onOpenPrompt = {
                         panelOpen = false
                         onOpenPrompt()
+                    },
+                    onOpenParticipants = {
+                        panelOpen = false
+                        onOpenParticipants()
                     },
                     onCustomize = {
                         panelOpen = false
@@ -742,6 +756,7 @@ private fun UserMessage(message: ChatMessage, onMenu: () -> Unit) {
 private fun CharacterMessage(
     message: ChatMessage,
     character: Character,
+    participants: List<Character> = emptyList(),
     showActions: Boolean,
     feedback: Int?,
     variants: List<String>,
@@ -752,17 +767,24 @@ private fun CharacterMessage(
     onRegenerate: () -> Unit,
     onContinue: (() -> Unit)?,
 ) {
-    val guestSpeaker = remember(message.content, character) {
-        guestSpeakerName(character, message.content)
+    val groupSpeaker = remember(message.content, participants) {
+        participantSpeaker(participants, message.content)
     }
-    val speakerName = guestSpeaker ?: character.name
-    val displayContent = remember(message.content, guestSpeaker) {
-        if (guestSpeaker != null) {
-            cleanGuestReply(message.content, guestSpeaker, character.guestAliases)
-        } else {
-            message.content
+    val legacyGuest = if (participants.isEmpty()) {
+        remember(message.content, character) { guestSpeakerName(character, message.content) }
+    } else {
+        null
+    }
+    val speakerCharacter = groupSpeaker ?: character
+    val speakerName = groupSpeaker?.name ?: (legacyGuest ?: character.name)
+    val displayContent = remember(message.content, groupSpeaker, legacyGuest) {
+        when {
+            groupSpeaker != null -> cleanGuestReply(message.content, groupSpeaker.name)
+            legacyGuest != null -> cleanGuestReply(message.content, legacyGuest, character.guestAliases)
+            else -> message.content
         }
     }
+    val isGuestLike = groupSpeaker != null || legacyGuest != null
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -774,6 +796,8 @@ private fun CharacterMessage(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f),
             ) {
+                CharacterAvatar(emoji = speakerCharacter.avatar, seed = speakerCharacter.id, size = 24.dp)
+                Spacer(Modifier.width(6.dp))
                 Text(
                     text = speakerName,
                     style = MaterialTheme.typography.labelLarge,
@@ -789,7 +813,7 @@ private fun CharacterMessage(
                     shape = RoundedCornerShape(50),
                 ) {
                     Text(
-                        text = if (guestSpeaker != null) "гость" else AI_BADGE,
+                        text = if (groupSpeaker != null) "участник" else if (legacyGuest != null) "гость" else AI_BADGE,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -816,7 +840,7 @@ private fun CharacterMessage(
         }
         val rendered = remember(displayContent) { italicNarration(displayContent) }
         Surface(
-            color = if (guestSpeaker != null) VLifePalette.BubbleGuest else VLifePalette.BubbleAi,
+            color = if (isGuestLike) VLifePalette.BubbleGuest else VLifePalette.BubbleAi,
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp),
             modifier = Modifier
@@ -1031,13 +1055,24 @@ fun italicNarration(text: String): AnnotatedString = buildAnnotatedString {
 }
 
 @Composable
-private fun StreamingMessage(character: Character, text: String) {
-    val guestSpeaker = remember(text, character) { guestSpeakerName(character, text) }
-    val displayText = remember(text, guestSpeaker) {
-        if (guestSpeaker != null) {
-            cleanGuestReply(text, guestSpeaker, character.guestAliases)
-        } else {
-            text
+private fun StreamingMessage(
+    character: Character,
+    text: String,
+    streamingSpeaker: String = "",
+    participants: List<Character> = emptyList(),
+) {
+    val groupSpeaker = if (participants.isNotEmpty() && streamingSpeaker.isNotBlank()) {
+        participants.firstOrNull { it.name.trim().equals(streamingSpeaker.trim(), ignoreCase = true) }
+    } else null
+    val legacyGuest = if (participants.isEmpty()) remember(text, character) { guestSpeakerName(character, text) } else null
+    val speakerName = groupSpeaker?.name ?: (legacyGuest ?: streamingSpeaker.ifBlank { character.name })
+    val speakerCharacter = groupSpeaker ?: character
+    val isGuestLike = groupSpeaker != null || legacyGuest != null
+    val displayText = remember(text, groupSpeaker, legacyGuest) {
+        when {
+            groupSpeaker != null -> cleanGuestReply(text, groupSpeaker.name)
+            legacyGuest != null -> cleanGuestReply(text, legacyGuest, character.guestAliases)
+            else -> text
         }
     }
     val rendered = remember(displayText) { italicNarration(displayText) }
@@ -1046,8 +1081,10 @@ private fun StreamingMessage(character: Character, text: String) {
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(bottom = 6.dp),
         ) {
+            CharacterAvatar(emoji = speakerCharacter.avatar, seed = speakerCharacter.id, size = 24.dp)
+            Spacer(Modifier.width(6.dp))
             Text(
-                text = guestSpeaker ?: character.name,
+                text = speakerName,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -1057,7 +1094,7 @@ private fun StreamingMessage(character: Character, text: String) {
                 shape = RoundedCornerShape(50),
             ) {
                 Text(
-                    text = if (guestSpeaker != null) "гость" else AI_BADGE,
+                    text = if (groupSpeaker != null) "участник" else if (legacyGuest != null) "гость" else AI_BADGE,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -1065,7 +1102,7 @@ private fun StreamingMessage(character: Character, text: String) {
             }
         }
         Surface(
-            color = if (guestSpeaker != null) VLifePalette.BubbleGuest else VLifePalette.BubbleAi,
+            color = if (isGuestLike) VLifePalette.BubbleGuest else VLifePalette.BubbleAi,
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -1707,6 +1744,7 @@ private fun CharacterPanel(
     onMemory: () -> Unit,
     onOpenPrompt: () -> Unit,
     onCustomize: () -> Unit,
+    onOpenParticipants: () -> Unit,
     onOpenModel: () -> Unit,
     onScene: () -> Unit,
     onShare: () -> Unit,
@@ -1819,6 +1857,7 @@ private fun CharacterPanel(
                 onClick = onScene,
             )
             PanelRow(icon = R.drawable.ic_chat, title = "Поделиться чатом", value = null, onClick = onShare)
+            PanelRow(icon = R.drawable.ic_chat, title = "Участники чата", value = null, onClick = onOpenParticipants)
             if (!character.isBuiltin) {
                 PanelRow(icon = R.drawable.ic_edit, title = "Настроить", value = null, onClick = onCustomize)
             }

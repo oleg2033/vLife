@@ -13,6 +13,8 @@ import com.vlife.app.data.CONTINUE_NOTE
 import com.vlife.app.data.Character
 import com.vlife.app.data.ChatError
 import com.vlife.app.data.GuestCommand
+import com.vlife.app.data.GROUP_MODE_ADDRESSED
+import com.vlife.app.data.GROUP_MODE_ORDER
 import com.vlife.app.data.ReplySegment
 import com.vlife.app.data.SceneSpeaker
 import com.vlife.app.data.appendFactsToMemory
@@ -20,7 +22,12 @@ import com.vlife.app.data.cleanGuestReply
 import com.vlife.app.data.compactDescription
 import com.vlife.app.data.findGuestCharacter
 import com.vlife.app.data.guestPrompt
+import com.vlife.app.data.groupPrompt
+import com.vlife.app.data.groupResponders
+import com.vlife.app.data.historyForGroup
 import com.vlife.app.data.historyForGuest
+import com.vlife.app.data.nameAddressed
+import com.vlife.app.data.participantSpeaker
 import com.vlife.app.data.parseGuestCommand
 import com.vlife.app.data.replySpeaker
 import com.vlife.app.data.splitGuestReply
@@ -98,6 +105,8 @@ data class AppUiState(
     /** Персонаж, чей ответ сейчас печатается потоком. */
     val streamingCharacterId: Long? = null,
     val streamingText: String = "",
+    val streamingSpeaker: String = "",
+    val participants: List<Character> = emptyList(),
     /** Черновики и прикреплённые картинки, сохранённые по персонажам. */
     val drafts: Map<Long, String> = emptyMap(),
     val pendingImages: Map<Long, String> = emptyMap(),
@@ -184,12 +193,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) { ensureGreeting(characterId) }
+        val loadedParticipants = withContext(Dispatchers.IO) { db.getParticipantCharacters(characterId) }
             _uiState.update { state ->
                 if (state.activeCharacterId != characterId) return@update state
                 val canApply = characterId !in state.sendingIds || loaded.size >= state.messages.size
                 state.copy(
                     messages = if (canApply) loaded else state.messages,
                     messagesLoading = false,
+                    participants = loadedParticipants,
                 )
             }
             refreshVariants(characterId)
@@ -198,6 +209,96 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Сохраняет черновик сообщения для персонажа. */
+
+    private fun updateParticipantsState(chatId: Long, updated: List<Character>?) {
+        if (updated == null) return
+        _uiState.update { state -> if (state.activeCharacterId == chatId) state.copy(participants = updated) else state }
+    }
+
+    fun addParticipant(chatId: Long, characterId: Long) {
+        viewModelScope.launch {
+            val updated = try {
+                withContext(Dispatchers.IO) {
+                    val current = db.getParticipantCharacters(chatId).map { it.id }
+                    if (characterId in current || characterId == chatId) return@withContext null
+                    val next = current + characterId
+                    if (!db.replaceParticipants(chatId, next)) return@withContext null
+                    db.getParticipantCharacters(chatId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            updateParticipantsState(chatId, updated)
+            if (updated != null) {
+                reloadCharacters()
+                autoBackupIfAllowed()
+            }
+        }
+    }
+
+    fun removeParticipant(chatId: Long, characterId: Long) {
+        viewModelScope.launch {
+            val updated = try {
+                withContext(Dispatchers.IO) {
+                    val current = db.getParticipantCharacters(chatId).map { it.id }
+                    val next = current - characterId
+                    if (next == current) return@withContext null
+                    if (!db.replaceParticipants(chatId, next)) return@withContext null
+                    db.getParticipantCharacters(chatId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            updateParticipantsState(chatId, updated)
+            if (updated != null) {
+                reloadCharacters()
+                autoBackupIfAllowed()
+            }
+        }
+    }
+
+    fun moveParticipant(chatId: Long, characterId: Long, delta: Int) {
+        viewModelScope.launch {
+            val updated = try {
+                withContext(Dispatchers.IO) {
+                    val current = db.getParticipantCharacters(chatId).map { it.id }
+                    val index = current.indexOf(characterId)
+                    if (index < 0) return@withContext null
+                    val target = (index + delta).coerceIn(0, current.lastIndex)
+                    if (target == index) return@withContext null
+                    val next = current.toMutableList().apply { add(target, removeAt(index)) }
+                    if (!db.replaceParticipants(chatId, next)) return@withContext null
+                    db.getParticipantCharacters(chatId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            updateParticipantsState(chatId, updated)
+            if (updated != null) {
+                reloadCharacters()
+                autoBackupIfAllowed()
+            }
+        }
+    }
+
+    fun setGroupMode(chatId: Long, mode: String) {
+        viewModelScope.launch {
+            val saved = try {
+                withContext(Dispatchers.IO) { db.updateGroupMode(chatId, mode) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (saved) reloadCharacters()
+        }
+    }
     fun updateDraft(characterId: Long, text: String) {
         _uiState.update { state ->
             if (text.isEmpty()) {
@@ -851,6 +952,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         pendingImages = state.pendingImages - id,
                         streamingCharacterId = if (state.streamingCharacterId == id) null else state.streamingCharacterId,
                         streamingText = if (state.streamingCharacterId == id) "" else state.streamingText,
+                        streamingSpeaker = if (state.streamingCharacterId == id) "" else state.streamingSpeaker,
                         variants = if (wasActive) emptyList() else state.variants,
                         variantIndex = if (wasActive) 0 else state.variantIndex,
                     )
@@ -1409,6 +1511,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
             // Рисование по команде ((OOC: Make photo)) или ((OOC: Make pic)).
             val drawMode = drawCommandMode(loadedHistory.lastOrNull { it.isUser }?.content.orEmpty())
+            val participants = withContext(Dispatchers.IO) { db.getParticipantCharacters(characterId) }
+            // Групповой чат: несколько участников отвечают отдельными запросами.
+            if (drawMode == null && participants.isNotEmpty()) {
+                _uiState.update { state ->
+                    state.copy(streamingCharacterId = characterId, streamingText = "")
+                }
+                requestGroupReply(character, participants, lorebook, config, continueMode)
+                val updatedMessages = withContext(Dispatchers.IO) {
+                    if (_uiState.value.activeCharacterId == characterId) db.getMessages(characterId) else null
+                }
+                _uiState.update { state ->
+                    val wasStreaming = state.streamingCharacterId == characterId
+                    state.copy(
+                        sendingIds = state.sendingIds - characterId,
+                        errors = state.errors - characterId,
+                        streamingCharacterId = if (wasStreaming) null else state.streamingCharacterId,
+                        streamingText = if (wasStreaming) "" else state.streamingText,
+                        streamingSpeaker = if (wasStreaming) "" else state.streamingSpeaker,
+                        messages = if (updatedMessages != null && state.activeCharacterId == characterId) {
+                            updatedMessages
+                        } else {
+                            state.messages
+                        },
+                    )
+                }
+                refreshVariants(characterId)
+                reloadCharacters()
+                maybeAutoSummarize(characterId, config)
+                maybeExtractFacts(characterId, config)
+                autoBackupIfAllowed()
+                return
+            }
             val reply: String
             val replyImagePath: String
             // Нужно ли после основного персонажа запросить отдельную реплику гостя.
@@ -1710,6 +1844,162 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Групповой ответ: каждый участник отвечает своим отдельным запросом
+     * со своей карточкой; общие сцена, память, лорбук и история.
+     */
+    private suspend fun requestGroupReply(
+        host: Character,
+        participants: List<Character>,
+        lorebook: List<LorebookEntry>,
+        config: ApiConfig,
+        continueMode: Boolean,
+    ) {
+        val chatId = host.id
+        val extra = participants.filter { it.id != host.id }
+        val initialHistory = withContext(Dispatchers.IO) { db.getMessages(chatId) }
+        if (continueMode) {
+            val last = initialHistory.lastOrNull()
+            val speaker = if (last != null && !last.isUser) {
+                participantSpeaker(extra, last.content) ?: host
+            } else {
+                host
+            }
+            _uiState.update { state -> state.copy(streamingSpeaker = speaker.name, streamingText = "") }
+            generateGroupSpeakerReply(
+                chatId = chatId,
+                speaker = speaker,
+                host = host,
+                participants = extra,
+                lorebook = lorebook,
+                config = config,
+                history = initialHistory,
+                continueNote = true,
+            )
+            return
+        }
+        val responders = groupResponders(host, extra, initialHistory).ifEmpty { listOf(host) }
+        responders.forEach { speaker ->
+            val history = withContext(Dispatchers.IO) { db.getMessages(chatId) }
+            _uiState.update { state -> state.copy(streamingSpeaker = speaker.name, streamingText = "") }
+            generateGroupSpeakerReply(
+                chatId = chatId,
+                speaker = speaker,
+                host = host,
+                participants = extra,
+                lorebook = lorebook,
+                config = config,
+                history = history,
+                continueNote = false,
+            )
+        }
+    }
+
+    /**
+     * Один ответ участника группового чата: отдельный запрос со своей карточкой.
+     */
+    private suspend fun generateGroupSpeakerReply(
+        chatId: Long,
+        speaker: Character,
+        host: Character,
+        participants: List<Character>,
+        lorebook: List<LorebookEntry>,
+        config: ApiConfig,
+        history: List<ChatMessage>,
+        continueNote: Boolean,
+    ) {
+        val extra = participants
+        val labeled = historyForGroup(history, host, extra)
+        val prepared = if (!continueNote && labeled.lastOrNull()?.isUser == false) {
+            val prevName = participantSpeaker(extra, labeled.lastOrNull()?.content.orEmpty())?.name
+                ?: host.name.trim().ifBlank { "Персонаж" }
+            val speakerName = speaker.name.trim().ifBlank { "Персонаж" }
+            labeled + ChatMessage(
+                id = -1,
+                characterId = chatId,
+                role = ROLE_USER,
+                content = "($prevName только что ответил. Теперь ответь за $speakerName одной короткой репликой — как ты реагируешь на его слова.)",
+                createdAt = 0,
+            )
+        } else {
+            labeled
+        }
+        val historyForModel = if (config.provider == AiProvider.GIGACHAT) {
+            withContext(Dispatchers.IO) { uploadHistoryImages(config.apiKey, prepared) }
+        } else {
+            prepared
+        }
+        var prompt = groupPrompt(speaker, host, extra, lorebook, prepared)
+        if (continueNote) {
+            prompt = prompt.copy(
+                tail = listOf(prompt.tail.trim(), CONTINUE_NOTE).filter { it.isNotBlank() }.joinToString("\n\n"),
+            )
+        }
+        val streamed = StringBuilder()
+        val onChunk: (String) -> Unit = { chunk ->
+            if (chatId in stopRequested) throw GenerationStoppedException()
+            streamed.append(chunk)
+            val text = streamed.toString()
+            _uiState.update { state ->
+                if (state.streamingCharacterId == chatId && state.streamingSpeaker == speaker.name) {
+                    state.copy(streamingText = text)
+                } else {
+                    state
+                }
+            }
+        }
+        fun save(partial: String) {
+            val raw = partial.trim()
+            if (raw.isEmpty()) return
+            val cleaned = cleanGuestReply(raw, speaker.name.trim()).ifBlank { raw }
+            val isHost = speaker.id == host.id
+            if (continueNote) {
+                val last = db.getMessages(chatId).lastOrNull()
+                if (last != null && !last.isUser) {
+                    db.updateMessageContent(last.id, (last.content.trimEnd() + "\n" + cleaned).trim())
+                    return
+                }
+            }
+            db.insertMessage(
+                chatId,
+                ROLE_ASSISTANT,
+                if (isHost) cleaned else "${speaker.name.trim()}: $cleaned",
+            )
+        }
+        try {
+            val result = if (config.provider == AiProvider.ALTERNATIVE) {
+                openAiClient.sendMessageStream(
+                    apiKey = config.apiKey,
+                    prompt = prompt,
+                    history = historyForModel,
+                    model = config.model,
+                    maxTokens = _uiState.value.maxTokens,
+                    baseUrl = config.baseUrl,
+                    onChunk = onChunk,
+                )
+            } else {
+                gigaChatClient.sendMessageStream(
+                    apiKey = config.apiKey,
+                    prompt = prompt,
+                    history = historyForModel,
+                    model = config.model,
+                    maxTokens = _uiState.value.maxTokens,
+                    onChunk = onChunk,
+                )
+            }
+            recordUsage(result.usage)
+            withContext(Dispatchers.IO) { save(result.content) }
+        } catch (e: GenerationStoppedException) {
+            withContext(NonCancellable) { withContext(Dispatchers.IO) { save(streamed.toString()) } }
+            throw e
+        } catch (e: CancellationException) {
+            if (chatId in stopRequested) {
+                withContext(NonCancellable) { withContext(Dispatchers.IO) { save(streamed.toString()) } }
+            }
+            throw e
+        }
+    }
+
+    /**
      * Отдельный запрос к модели за гостя сцены, как в групповом чате Character AI:
      * у гостя своя карточка, свой системный запрос и общая история переписки.
      */
@@ -1981,6 +2271,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 errors = state.errors + (characterId to error),
                 streamingCharacterId = if (wasStreaming) null else state.streamingCharacterId,
                 streamingText = if (wasStreaming) "" else state.streamingText,
+                streamingSpeaker = if (wasStreaming) "" else state.streamingSpeaker,
             )
         }
     }

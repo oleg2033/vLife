@@ -42,7 +42,8 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                 alt_greetings TEXT NOT NULL DEFAULT '[]',
                 guest_name TEXT NOT NULL DEFAULT '',
                 guest_aliases TEXT NOT NULL DEFAULT '[]',
-                guest_description TEXT NOT NULL DEFAULT ''
+                guest_description TEXT NOT NULL DEFAULT '',
+                group_mode TEXT NOT NULL DEFAULT 'order'
             )
             """.trimIndent()
         )
@@ -65,6 +66,26 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         db.execSQL("CREATE INDEX idx_messages_character ON messages(character_id, id)")
         createLorebookTable(db)
         createVariantsTable(db)
+        createParticipantsTable(db)
+    }
+
+    /** Таблица участников группового чата: ссылки на карточки персонажей по порядку. */
+    private fun createParticipantsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS chat_participants (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                character_id INTEGER NOT NULL,
+                position INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                UNIQUE(chat_id, character_id),
+                FOREIGN KEY(chat_id) REFERENCES characters(id) ON DELETE CASCADE,
+                FOREIGN KEY(character_id) REFERENCES characters(id) ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_participants_chat ON chat_participants(chat_id, position)")
     }
 
     /** Таблица вариантов ответа персонажа при перегенерации. */
@@ -137,6 +158,10 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             addColumnIfMissing(db, "characters", "guest_name", "TEXT NOT NULL DEFAULT ''")
             addColumnIfMissing(db, "characters", "guest_aliases", "TEXT NOT NULL DEFAULT '[]'")
             addColumnIfMissing(db, "characters", "guest_description", "TEXT NOT NULL DEFAULT ''")
+        }
+        if (oldVersion < 13) {
+            addColumnIfMissing(db, "characters", "group_mode", "TEXT NOT NULL DEFAULT 'order'")
+            createParticipantsTable(db)
         }
     }
 
@@ -515,6 +540,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     put("guest_name", data.guestName)
                     put("guest_aliases", encodeKeys(data.guestAliases))
                     put("guest_description", data.guestDescription)
+                    put("group_mode", data.groupMode)
                 }
                 db.update("characters", values, "id = ?", arrayOf(id.toString()))
                 val oldPaths = collectImagePaths(db, "character_id = ?", arrayOf(id.toString()))
@@ -547,10 +573,29 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     put("memory_covered", data.memoryCovered.coerceAtLeast(0))
                     put("facts_covered", data.factsCovered.coerceAtLeast(0))
                     put("scene", data.scene)
+                    put("group_mode", data.groupMode)
                 }
                 db.update("characters", values, "id = ?", arrayOf(id.toString()))
                 updated = false
             }
+            // Участники группового чата: ищем карточки по именам.
+            db.delete("chat_participants", "chat_id = ?", arrayOf(id.toString()))
+            data.participants.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                .forEachIndexed { index, participantName ->
+                    val participantId = db.rawQuery(
+                        "SELECT id FROM characters WHERE name = ? AND id != ? ORDER BY id LIMIT 1",
+                        arrayOf(participantName, id.toString()),
+                    ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+                    if (participantId != null) {
+                        val values = ContentValues().apply {
+                            put("chat_id", id)
+                            put("character_id", participantId)
+                            put("position", index)
+                            put("created_at", System.currentTimeMillis())
+                        }
+                        db.insertWithOnConflict("chat_participants", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+                    }
+                }
             data.lorebook.forEach { entry ->
                 insertLorebookRow(db, id, entry)
             }
@@ -826,6 +871,75 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         return writableDatabase.update("characters", values, "id = ?", arrayOf(characterId.toString())) > 0
     }
 
+    /** Возвращает участников группового чата по порядку очереди. */
+    fun getParticipants(chatId: Long): List<ChatParticipant> {
+        val result = ArrayList<ChatParticipant>()
+        readableDatabase.query(
+            "chat_participants",
+            arrayOf("id", "chat_id", "character_id", "position"),
+            "chat_id = ?",
+            arrayOf(chatId.toString()),
+            null,
+            null,
+            "position ASC, id ASC",
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    ChatParticipant(
+                        id = cursor.getLong(0),
+                        chatId = cursor.getLong(1),
+                        characterId = cursor.getLong(2),
+                        position = cursor.getInt(3),
+                    ),
+                )
+            }
+        }
+        return result
+    }
+
+    /** Карточки участников группового чата (без основного персонажа чата). */
+    fun getParticipantCharacters(chatId: Long): List<Character> =
+        getParticipants(chatId)
+            .mapNotNull { participant -> getCharacter(participant.characterId) }
+            .filter { it.id != chatId }
+
+    /** Заменяет список участников чата. Основной персонаж чата в список не входит. */
+    fun replaceParticipants(chatId: Long, characterIds: List<Long>): Boolean {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("chat_participants", "chat_id = ?", arrayOf(chatId.toString()))
+            val now = System.currentTimeMillis()
+            characterIds.filter { it != chatId }.distinct().forEachIndexed { index, characterId ->
+                val exists = db.rawQuery(
+                    "SELECT 1 FROM characters WHERE id = ? LIMIT 1",
+                    arrayOf(characterId.toString()),
+                ).use { it.moveToFirst() }
+                if (!exists) return@forEachIndexed
+                val values = ContentValues().apply {
+                    put("chat_id", chatId)
+                    put("character_id", characterId)
+                    put("position", index)
+                    put("created_at", now)
+                }
+                db.insertWithOnConflict("chat_participants", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+            return true
+        } catch (e: Exception) {
+            return false
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Сохраняет режим группового чата: по очереди или по имени. */
+    fun updateGroupMode(chatId: Long, mode: String): Boolean {
+        val safe = if (mode == GROUP_MODE_ADDRESSED) GROUP_MODE_ADDRESSED else GROUP_MODE_ORDER
+        val values = ContentValues().apply { put("group_mode", safe) }
+        return writableDatabase.update("characters", values, "id = ?", arrayOf(chatId.toString())) > 0
+    }
+
     fun getLorebook(characterId: Long): List<LorebookEntry> {
         val result = ArrayList<LorebookEntry>()
         readableDatabase.query(
@@ -1002,6 +1116,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
         guestName = getString(getColumnIndexOrThrow("guest_name")),
         guestAliases = decodeKeys(getString(getColumnIndexOrThrow("guest_aliases"))),
         guestDescription = getString(getColumnIndexOrThrow("guest_description")),
+        groupMode = getString(getColumnIndexOrThrow("group_mode")).ifBlank { GROUP_MODE_ORDER },
     )
 
     private fun Cursor.toMessage(): ChatMessage = ChatMessage(
@@ -1031,7 +1146,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
 
     companion object {
         private const val DB_NAME = "vlife.db"
-        private const val DB_VERSION = 12
+        private const val DB_VERSION = 13
 
         private val CHARACTER_COLUMNS = arrayOf(
             "id",
@@ -1057,6 +1172,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
             "guest_name",
             "guest_aliases",
             "guest_description",
+            "group_mode",
         )
         private val MESSAGE_COLUMNS = arrayOf(
             "id", "character_id", "role", "content", "created_at", "image_path", "image_file_id", "pinned", "feedback",

@@ -22,6 +22,7 @@ import com.vlife.app.data.AiProvider
 import com.vlife.app.ui.screens.CharacterEditScreen
 import com.vlife.app.ui.screens.CharacterListScreen
 import com.vlife.app.ui.screens.ChatScreen
+import com.vlife.app.ui.screens.GroupParticipantsScreen
 import com.vlife.app.ui.screens.ChatsScreen
 import com.vlife.app.ui.screens.LorebookScreen
 import com.vlife.app.ui.screens.MemoryScreen
@@ -36,6 +37,7 @@ private const val ROUTE_LOREBOOK = "lorebook"
 private const val ROUTE_MEMORY = "memory"
 private const val ROUTE_PROMPT = "prompt"
 private const val ROUTE_SETTINGS = "settings"
+private const val ROUTE_PARTICIPANTS = "participants"
 
 @Composable
 fun VLifeApp(viewModel: AppViewModel = viewModel()) {
@@ -147,6 +149,8 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     isSending = character.id in state.sendingIds,
                     error = state.errors[character.id],
                     streamingText = if (state.streamingCharacterId == character.id) state.streamingText else "",
+                    streamingSpeaker = if (state.streamingCharacterId == character.id) state.streamingSpeaker else "",
+                    participants = if (isActive) state.participants else emptyList(),
                     variants = if (isActive) state.variants else emptyList(),
                     variantIndex = if (isActive) state.variantIndex else 0,
                     draft = state.drafts[character.id].orEmpty(),
@@ -183,6 +187,9 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     onOpenLorebook = {
                         viewModel.loadLorebook(character.id)
                         navigate(ROUTE_LOREBOOK)
+                    },
+                    onOpenParticipants = {
+                        navigate(ROUTE_PARTICIPANTS)
                     },
                     onOpenMemory = { navigate(ROUTE_MEMORY) },
                     onOpenPrompt = {
@@ -368,6 +375,31 @@ fun VLifeApp(viewModel: AppViewModel = viewModel()) {
                     character = character,
                     preview = preview,
                     onBack = { goBack() },
+                )
+            }
+        }
+
+        ROUTE_PARTICIPANTS -> {
+            val character = state.characters.firstOrNull { it.id == selectedId }
+            if (character == null) {
+                LaunchedEffect(state.loaded) { if (state.loaded) resetToHome() }
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            } else {
+                LaunchedEffect(character.id) { viewModel.loadMessages(character.id) }
+                GroupParticipantsScreen(
+                    character = character,
+                    characters = state.characters,
+                    participants = if (state.activeCharacterId == character.id) state.participants else emptyList(),
+                    onBack = { goBack() },
+                    onToggleParticipant = { candidate ->
+                        if (state.participants.any { it.id == candidate.id }) {
+                            viewModel.removeParticipant(character.id, candidate.id)
+                        } else {
+                            viewModel.addParticipant(character.id, candidate.id)
+                        }
+                    },
+                    onMove = { id, delta -> viewModel.moveParticipant(character.id, id, delta) },
+                    onModeChange = { mode -> viewModel.setGroupMode(character.id, mode) },
                 )
             }
         }
