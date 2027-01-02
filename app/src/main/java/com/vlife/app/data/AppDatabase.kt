@@ -559,6 +559,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     put("guest_aliases", encodeKeys(data.guestAliases))
                     put("guest_description", data.guestDescription)
                     put("group_mode", data.groupMode)
+                    put("group_round_limit", data.groupRoundLimit.coerceIn(0, 12))
                 }
                 db.update("characters", values, "id = ?", arrayOf(id.toString()))
                 val oldPaths = collectImagePaths(db, "character_id = ?", arrayOf(id.toString()))
@@ -592,6 +593,7 @@ class AppDatabase(context: Context) : SQLiteOpenHelper(context.applicationContex
                     put("facts_covered", data.factsCovered.coerceAtLeast(0))
                     put("scene", data.scene)
                     put("group_mode", data.groupMode)
+                    put("group_round_limit", data.groupRoundLimit.coerceIn(0, 12))
                 }
                 db.update("characters", values, "id = ?", arrayOf(id.toString()))
                 updated = false

@@ -54,6 +54,12 @@ data class BackupCharacter(
      * null — в старой копии поля нет; тогда текущих участников не меняем.
      */
     val participants: List<String>? = null,
+    /** Лимит ответов за ход (0 — все). */
+    val groupRoundLimit: Int = 0,
+    /** Личные заметки участников: имя карточки → текст заметки. */
+    val participantNotes: Map<String, String> = emptyMap(),
+    /** Имена участников, которые стоят на паузе вне очереди. */
+    val participantsPaused: List<String> = emptyList(),
 )
 
 data class ImportSummary(
@@ -148,9 +154,20 @@ object HistoryBackup {
         // Участников связываем вторым проходом: карточка участника может
         // идти в файле после чата, к которому её добавляли.
         imported.forEach { character ->
-            val names = character.participants ?: return@forEach
             val chatId = db.findCharacterId(character.name, character.author) ?: return@forEach
+            db.updateGroupRoundLimit(chatId, character.groupRoundLimit)
+            val names = character.participants ?: return@forEach
             db.replaceParticipantsByName(chatId, names)
+            db.getParticipants(chatId).forEach { row ->
+                val participantName = db.getCharacter(row.characterId)?.name
+                if (participantName != null) {
+                    val note = character.participantNotes[participantName]
+                    if (!note.isNullOrBlank()) db.updateParticipantNote(chatId, row.characterId, note)
+                    if (participantName in character.participantsPaused) {
+                        db.setParticipantInQueue(chatId, row.characterId, false)
+                    }
+                }
+            }
         }
         if (added == 0 && updated == 0) {
             throw IllegalStateException("Не удалось загрузить историю из файла.")
@@ -185,9 +202,20 @@ object HistoryBackup {
             characterObj.put("guestAliases", JSONArray(character.guestAliases))
             characterObj.put("guestDescription", character.guestDescription)
             characterObj.put("groupMode", character.groupMode)
+            characterObj.put("groupRoundLimit", character.groupRoundLimit)
+            val participantRows = db.getParticipants(character.id)
+            val participantCards = participantRows.mapNotNull { row ->
+                db.getCharacter(row.characterId)?.let { card -> row to card }
+            }
+            characterObj.put("participants", JSONArray(participantCards.map { it.second.name }))
+            val notesObj = JSONObject()
+            participantCards.forEach { (row, card) ->
+                if (row.note.isNotBlank()) notesObj.put(card.name, row.note)
+            }
+            characterObj.put("participantNotes", notesObj)
             characterObj.put(
-                "participants",
-                JSONArray(db.getParticipantCharacters(character.id).map { it.name }),
+                "participantsPaused",
+                JSONArray(participantCards.filter { !it.first.inQueue }.map { it.second.name }),
             )
 
             val lorebookArray = JSONArray()
@@ -338,6 +366,9 @@ object HistoryBackup {
                     } else {
                         null
                     },
+                    groupRoundLimit = obj.optInt("groupRoundLimit", 0).coerceIn(0, 12),
+                    participantNotes = parseParticipantNotes(obj.optJSONObject("participantNotes")),
+                    participantsPaused = parseStringArray(obj.optJSONArray("participantsPaused")),
                 ),
             )
         }
@@ -350,6 +381,18 @@ object HistoryBackup {
         for (i in 0 until array.length()) {
             val item = array.optString(i).trim()
             if (item.isNotEmpty()) result.add(item)
+        }
+        return result
+    }
+
+    private fun parseParticipantNotes(obj: JSONObject?): Map<String, String> {
+        if (obj == null) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val name = keys.next().trim()
+            val note = obj.optString(name).trim()
+            if (name.isNotEmpty() && note.isNotEmpty()) result[name] = note
         }
         return result
     }
