@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
@@ -23,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.vlife.app.data.Character
 import com.vlife.app.data.GROUP_MODE_ADDRESSED
 import com.vlife.app.data.GROUP_MODE_ORDER
+import com.vlife.app.ui.components.CharacterAvatar
 import com.vlife.app.ui.components.CharacterAvatar
 
 @Composable
@@ -88,5 +90,3 @@ fun GroupParticipantsScreen(
         }
     }
 }
-```<|end|><|start|>startup<|channel|>analysis<|message|>Now VLifeApp wiring. Add import, route, ChatScreen new params, participants screen route. Let's edit.<|end|><|start|>start to=str_replace<|channel|>analysis <|constrain|>xml<|message|><rfl:parameter name="path">
-app/src/main/java/com/vlife/app/ui/VLifeApp.kt
